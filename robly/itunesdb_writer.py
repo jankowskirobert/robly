@@ -34,24 +34,33 @@ def _build_new_mhit(template_mhit: bytes, *, track_id: int, file_size: int,
                     location: str, file_type_label: str = "plik audio MPEG",
                     duration_ms: int = 0, bitrate: int = 0,
                     sample_rate: int = 0, year: int = 0) -> bytes:
-    """Take an existing mhit blob (header + its mhods) and build a NEW one
-    keeping the 584-byte header layout but with new id/size and 5 string mhods."""
+    """Take an existing mhit blob and clone it, patching the fields the new
+    track cares about and zeroing the 5 offsets that we know point at album
+    artwork. Cloning-rather-than-zeroing is deliberate: iOS 1.x may rely on
+    some of the extended-metadata fields (dbid, timestamps, kind) being set
+    to values the device recognises, and building from zeros seems to make
+    the iPod's lockdown session close mid-upload.
+    """
     hdr_sz = _u32(template_mhit, 4)        # 584
     assert hdr_sz == 584, f"unexpected mhit hdr_sz={hdr_sz}"
 
-    # Copy the 584-byte mhit header verbatim, then patch fields
     header = bytearray(template_mhit[:hdr_sz])
     struct.pack_into("<I", header, 12, 5)            # n_mhod = 5
-    struct.pack_into("<I", header, 16, track_id)     # track id
+    struct.pack_into("<I", header, 16, track_id)
     struct.pack_into("<I", header, 20, 1)            # visible
     # +24..28 = file_type code, e.g. ' 3PM' = 'MP3 ' little-endian
     header[24:28] = b" 3PM"                          # "MP3 " stored as " 3PM" LE
-    struct.pack_into("<I", header, 28, 256)          # VBR flag (template uses 256)
+    struct.pack_into("<I", header, 28, 256)          # VBR flag
     struct.pack_into("<I", header, 36, file_size)
     struct.pack_into("<I", header, 40, duration_ms)
     struct.pack_into("<I", header, 52, year)
     struct.pack_into("<I", header, 56, bitrate)
     struct.pack_into("<I", header, 60, sample_rate)
+
+    # Neutralise the artwork inheritance (see sanitize_leaked_artwork).
+    # This is the surgical fix for "every song shows Kayah's cover".
+    for off in _ARTWORK_OFFSETS:
+        struct.pack_into("<I", header, off, 0)
 
     # Build 5 mhods in iTunes order
     body = (
@@ -384,6 +393,74 @@ def delete_track(db: bytes, track_id: int) -> bytes:
 
     assert len(out) == len(db) - delta
     return bytes(out)
+
+
+# Offsets inside the 584-byte mhit header we're confident carry
+# album-artwork references. Deduced by comparing Kayah tracks (which had
+# art) to what the old cloning writer produced (which inherited these
+# values, causing every uploaded song to show Kayah's cover).
+#
+# We only zero these five offsets — leaving everything else the way the
+# device wrote it. This means dbid, play counts, bookmarks, timestamps,
+# and other iTunes-side metadata on original tracks stay intact; only the
+# artwork pointer gets neutralised.
+_ARTWORK_OFFSETS = (144, 164, 184, 480, 500)
+
+
+def sanitize_leaked_artwork(db: bytes, only_ids: list = None
+                            ) -> tuple[bytes, int]:
+    """Neutralise inherited artwork references on tracks already in the DB.
+
+    Old versions of robly's writer cloned a template mhit and inherited the
+    template track's artwork_count / artwork_size / thumbnail_id fields,
+    so every uploaded song ended up displaying whatever the first track's
+    cover was. This walks every mhit and zeros the five known-artwork
+    offsets. Safe to run on a DB that mixes iTunes-added and robly-added
+    tracks — original tracks with real artwork will just lose the cover,
+    they don't lose the audio itself.
+
+    If `only_ids` is provided, only those track ids get touched. Useful
+    when the user wants to keep iTunes-added tracks' covers intact.
+
+    Returns (new_db_bytes, tracks_touched_count).
+    """
+    if db[:4] != b"mhbd":
+        raise ValueError("not an iTunesDB")
+
+    pos = _u32(db, 4)
+    mhsd1_off = None
+    while pos + 12 <= len(db):
+        if db[pos:pos+4] != b"mhsd": break
+        if _u32(db, pos + 12) == 1:
+            mhsd1_off = pos; break
+        pos += _u32(db, pos + 8)
+    if mhsd1_off is None:
+        return db, 0
+
+    mhsd1_hdr = _u32(db, mhsd1_off + 4)
+    mhlt_off = mhsd1_off + mhsd1_hdr
+    mhlt_hdr = _u32(db, mhlt_off + 4)
+    mhlt_count = _u32(db, mhlt_off + 8)
+
+    out = bytearray(db)
+    p = mhlt_off + mhlt_hdr
+    touched = 0
+    for _ in range(mhlt_count):
+        if out[p:p+4] != b"mhit":
+            break
+        mhit_tot = _u32(out, p + 8)
+        tid = _u32(out, p + 16)
+        if only_ids is None or tid in only_ids:
+            was_dirty = False
+            for off in _ARTWORK_OFFSETS:
+                if any(out[p + off:p + off + 4]):
+                    was_dirty = True
+                    struct.pack_into("<I", out, p + off, 0)
+            if was_dirty:
+                touched += 1
+        p += mhit_tot
+
+    return bytes(out), touched
 
 
 def edit_track_metadata(db: bytes, track_id: int, *,

@@ -47,12 +47,15 @@ robly is a from-scratch pure-Python implementation of:
 ```
 git clone https://github.com/yourname/robly
 cd robly
-python -m pip install nassl
+python -m pip install -r requirements.txt
 ```
 
 That's it. Everything else robly needs is in the standard library.
 
-`nassl` is the only third-party dependency — it ships a legacy OpenSSL binary so that the SSL 3.0 handshake required by iOS 1.x can succeed on modern Windows. Not needed if you only ever use iPod Classic / Nano / Video, but installing it doesn't hurt.
+Runtime dependencies (both wheel-only, no compiler needed):
+
+- **`nassl`** — ships a legacy OpenSSL 1.0.2 binary with SSL 3.0 support, which iOS 1.x requires for the lockdownd handshake. Not needed for iPod Classic, but installing it doesn't hurt.
+- **`libusb1`** + **`libusb-package`** — Python bindings for libusb 1.0. Used by the direct-USB transport (`robly.usb_transport`), an alternative to routing everything through Apple's AMDS. Currently opt-in and used for diagnostics; the full iOS-without-iTunes path is a work in progress (see [Standalone mode](#standalone-mode-work-in-progress) below).
 
 ## Running
 
@@ -181,21 +184,50 @@ The hash58 signature didn't match. Restart the iPod (Menu + center for 8s). If t
 
 ## Status
 
-| Feature | Touch 1G | Classic (mass storage) |
-|---|---|---|
-| Enumerate + info | ✅ | ✅ |
-| Browse filesystem | ✅ | ✅ |
-| Read iTunesDB | ✅ | ✅ |
-| Download tracks | ✅ | ✅ |
-| Backup DB | ✅ | ✅ |
-| Restore DB | ✅ | ✅ |
-| Upload MP3 + iTunesDB entry | ✅ (hash58) | ✅ (no signature) |
-| Edit track metadata | ✅ | ✅ |
-| Delete track | ✅ | ✅ |
-| Duplicate detection | ✅ | ✅ |
-| Safe eject | ✅ (session close) | ✅ (volume dismount) |
-| Touch 2G+ / hash72 | ❌ (not implemented) | — |
-| Nano 6G / hashAB | — | ❌ (not implemented) |
+| Feature | Touch 1G (iOS 1.x) | Touch 4G (iOS 6.1.6) | Classic (mass storage) |
+|---|---|---|---|
+| Enumerate + info | ✅ (libusb) | ✅ (AMDS) | ✅ |
+| Lockdown SSL | ✅ SSL 3.0 via nassl | ✅ TLS 1.0-1.2 (stdlib) | — |
+| Browse filesystem | ✅ | ✅ | ✅ |
+| Read iTunesDB | ✅ | ✅ | ✅ |
+| Download tracks | ✅ | ✅ (untested) | ✅ |
+| Backup DB | ✅ | ✅ | ✅ |
+| Restore DB | ✅ | ⚠ needs hash72 sign | ✅ |
+| Upload MP3 + iTunesDB entry | ✅ (hash58) | ❌ (needs hash72) | ✅ (no signature) |
+| Edit track metadata | ✅ | ❌ (needs hash72) | ✅ |
+| Delete track | ✅ | ❌ (needs hash72) | ✅ |
+| Duplicate detection | ✅ | ✅ | ✅ |
+| Safe eject | ✅ | ✅ | ✅ (volume dismount) |
+| Touch 2G / iPhone 4+ / hash72 | — | ⚠ RE done, impl pending | — |
+| Nano 6G / hashAB | — | — | ❌ (not implemented) |
+
+For iOS 4+ devices (Touch 2G+, iPhone 3G+, iPad), robly reads iTunesDB and browses the filesystem fine, but **can't write** — new/modified entries need a valid `hash72` signature (per-device HMAC-SHA1 blob keyed off a HashInfo from iTunesDB itself). Read-only workflows (backup, download, library inspection) work today; write workflows are on the roadmap.
+
+## Standalone mode (work in progress)
+
+Today, iOS device access still requires iTunes to be installed on the machine — not because we call any iTunes UI, but because iTunes ships the two Windows components that give us USB access to Apple devices: the `usbaapl64.sys` kernel driver and the AMDS (Apple Mobile Device Service) named pipe.
+
+If Apple ever stops distributing iTunes, users would be left unable to talk to their iPod Touch / iPhone. To hedge against this, robly is being extended to talk to iOS devices **directly** via `libusb`, bypassing AMDS entirely.
+
+**Status right now:**
+
+robly's standalone path is **fully working end-to-end** as of the current build. Full-stack test on an iPod Touch 1G / iOS 1.1.2 goes: `libusb → mux TCP tunnel → lockdownd → SSL 3.0 upgrade → AFC service → iTunesDB read`, without touching iTunes/AMDS at all.
+
+- 🟢 iPod Classic / Nano / Video — fully standalone via mass storage.
+- 🟢 **Phase 1** — libusb-based iOS device discovery ([`robly/usb_transport.py`](robly/usb_transport.py)). Diagnostic: `python -m robly.usb_transport`
+- 🟢 **Phase 2** — usbmux TCP-over-USB packet protocol ([`robly/usbmux_v1.py`](robly/usbmux_v1.py)). 28-byte header, TCP-like SYN/ACK/RST state machine, tunnels usable as socket-likes by the existing lockdown/AFC code.
+- 🟢 **Phase 3** — dual-transport `Device` ([`robly/device.py`](robly/device.py)). `find_all_devices()` enumerates via both AMDS and libusb, deduplicating by UDID. Descriptors carry `transport = "amds" | "libusb"` and `Device.__init__` dispatches accordingly.
+- 🟢 **Phase 4** — host-side pairing without iTunes ([`robly/pairing.py`](robly/pairing.py)). Generates RSA CA + host keypair, mints X.509 certs in the format iTunes uses, sends `Pair` request, waits for user to tap Trust, stores record under `%LOCALAPPDATA%\robly\pairs\`. Diagnostic: `python -m robly.pairing`
+- 🟢 **Phase 5** — driver install ([`robly/driver_install.py`](robly/driver_install.py) + bundled Zadig). Detects current driver binding, elevates via UAC, launches Zadig pre-populated with the device's VID/PID. Diagnostic: `python -m robly.driver_helper` / `python -m robly.driver_install install`
+
+**First-run for a user without iTunes:**
+
+1. `pip install -r requirements.txt`
+2. Plug in iPod Touch → `python -m robly.driver_install install` → Zadig swaps mux interface driver from `usbaapl64` (if present) to `libusbK`
+3. `python app.py` → device picker shows the Touch as `unpaired`; click "Pair with iPod"; tap Trust on the device
+4. Pair record lands in `%LOCALAPPDATA%\robly\pairs\`; picker refreshes with the device as pairable; normal use resumes
+
+Bottom line: iPod Classic is future-proof today. iOS support still needs iTunes installed *once* to work; the standalone path is in active development.
 
 ## License
 

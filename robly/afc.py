@@ -10,6 +10,7 @@ AFC framing:
   op     u64 LE  operation code
   ...    payload follows
 """
+from __future__ import annotations
 import struct
 
 MAGIC = b"CFA6LPAA"
@@ -51,8 +52,16 @@ class AFCClient:
     def __init__(self, sock):
         """sock is anything with sendall(bytes) and recv(n) -> bytes (the SSL'd
         usbmux tunnel to the AFC port)."""
+        import threading
         self.sock = sock
         self._pkt = 0
+        # AFC exchanges are request-response over a single stream. If two
+        # threads call listdir/stat/read concurrently (which the GUI's lazy
+        # tree expansion does when the user clicks several folders quickly),
+        # their sends interleave and their recvs steal each other's frames
+        # → the second recv sees the tail of the first response as a header
+        # and blows up with "bad magic". Serialise every send-and-recv pair.
+        self._lock = threading.Lock()
 
     # ── framing ──────────────────────────────────────────────────────────────
     def _send(self, op: int, head: bytes = b"", body: bytes = b""):
@@ -65,15 +74,37 @@ class AFCClient:
     def _recv(self) -> tuple[int, bytes]:
         hdr = _recv_exact(self.sock, 40)
         if hdr[:8] != MAGIC:
-            raise AFCError(f"bad magic: {hdr[:8]!r}")
+            # Stream is desynced — usually means a previous exchange failed
+            # partway and left junk in the mux tunnel's receive buffer. Drop
+            # what's queued so the NEXT `_call` starts from a clean slate
+            # instead of reading half of the old response as the new header.
+            self._drop_buffer()
+            raise AFCError(f"bad magic: {hdr[:8]!r} (tunnel resynced)")
         total, hdr_sz, pkt, op = struct.unpack("<QQQQ", hdr[8:40])
         body = _recv_exact(self.sock, total - 40)
         return op, body
 
+    def _drop_buffer(self):
+        """If our underlying socket is a MuxTunnel, clear its receive buffer.
+        No-op for plain sockets (AMDS path) — TCP handles resync on its own."""
+        clear = getattr(self.sock, "discard_buffer", None)
+        if callable(clear):
+            try: clear()
+            except Exception: pass
+
     def _call(self, op: int, head: bytes = b"", body: bytes = b"") -> tuple[int, bytes]:
-        self._send(op, head, body)
-        rop, rbody = self._recv()
-        return rop, rbody
+        with self._lock:
+            try:
+                self._send(op, head, body)
+                return self._recv()
+            except AFCError:
+                # Already dropped buffer inside _recv if the magic was wrong.
+                raise
+            except Exception:
+                # Any other exception mid-exchange also implies desync — drop
+                # whatever's queued so the next call has a chance.
+                self._drop_buffer()
+                raise
 
     # ── high-level ───────────────────────────────────────────────────────────
     def devinfo(self) -> dict:

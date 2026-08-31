@@ -2,8 +2,11 @@
 Pure-Python lockdownd client.
 
 Once usbmux tunnels a socket to device port 62078, lockdownd speaks framed
-plist (4-byte BE length prefix).  iOS 1.x does NOT use SSL on lockdownd, so
-we just exchange plain XML plists.
+plist (4-byte BE length prefix). After `StartSession` succeeds with
+`EnableSessionSSL=True`, the tunnel is upgraded to SSL/TLS; iOS 1.x-3.x
+speaks SSL 3.0 (needs `nassl`'s bundled OpenSSL 1.0.2 for the handshake),
+iOS 4+ speaks TLS 1.0 / 1.2 with a modern client cert requirement (works
+with Python's own stdlib `ssl` module).
 """
 import os
 import ssl
@@ -15,29 +18,36 @@ import plistlib
 LOCKDOWN_PORT = 62078
 
 
-def wrap_ssl(sock: socket.socket, host_cert: bytes, host_key: bytes,
-             root_cert: bytes) -> ssl.SSLSocket:
-    """Upgrade a plain socket to TLS using the pairing record's certs."""
-    # ssl.SSLContext needs files on disk for the keypair
+def wrap_tls(sock, host_cert: bytes, host_key: bytes):
+    """Upgrade `sock` to TLS using Python's stdlib. Works for iOS 4+ devices
+    (Touch 4G / iOS 6.1.6 confirmed). Requires the client cert / key from
+    the pairing record. Returns the wrapped socket."""
     fd_c, cert_path = tempfile.mkstemp(suffix=".pem"); os.close(fd_c)
     fd_k, key_path  = tempfile.mkstemp(suffix=".pem"); os.close(fd_k)
-    fd_r, root_path = tempfile.mkstemp(suffix=".pem"); os.close(fd_r)
     try:
         with open(cert_path, "wb") as f: f.write(host_cert)
         with open(key_path,  "wb") as f: f.write(host_key)
-        with open(root_path, "wb") as f: f.write(root_cert)
-
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.set_ciphers("ALL:@SECLEVEL=0")
+        # iOS 4-6 defaults to TLS 1.0 with older ciphers; drop the SECLEVEL
+        # requirement so we can negotiate them.
+        try: ctx.minimum_version = ssl.TLSVersion.TLSv1
+        except (ValueError, AttributeError): pass
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
-        return ctx.wrap_socket(sock, server_side=False, do_handshake_on_connect=True)
+        return ctx.wrap_socket(sock, server_side=False,
+                                do_handshake_on_connect=True)
     finally:
-        for p in (cert_path, key_path, root_path):
+        for p in (cert_path, key_path):
             try: os.unlink(p)
             except Exception: pass
+
+
+# Legacy alias — some older code called this
+def wrap_ssl(sock, host_cert: bytes, host_key: bytes,
+             root_cert: bytes = None):
+    return wrap_tls(sock, host_cert, host_key)
 
 
 class LockdownError(Exception): pass

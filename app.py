@@ -64,6 +64,27 @@ def _fmt_duration_ms(ms) -> str:
     return f"{s//60}:{s%60:02d}"
 
 
+class _ModernTrack:
+    """Adapter so MediaLibrary.sqlitedb tracks (modern iOS, dicts from
+    robly.medialib_reader) plug into the Library tab, which was written for
+    iTunesDB Track objects. Exposes the same attributes the tab reads."""
+    __slots__ = ("id", "title", "artist", "album", "duration", "file_size",
+                 "afc_path", "protected", "play_count", "rating", "modern")
+
+    def __init__(self, d: dict):
+        self.id        = d["item_pid"]
+        self.title     = d["title"]
+        self.artist    = d["artist"]
+        self.album     = d["album"]
+        self.duration  = d["duration_ms"]     # ms, same unit as Track.duration
+        self.file_size = d["file_size"]
+        self.afc_path  = d["afc_path"]
+        self.protected = d["protected"]
+        self.play_count = d["play_count"]
+        self.rating    = d["rating"]
+        self.modern    = True                  # marks the write-unsupported path
+
+
 class RoblyApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -73,6 +94,8 @@ class RoblyApp(tk.Tk):
 
         self._device = None
         self._db:     iTunesDB | None = None
+        self._medialib = None            # list[_ModernTrack] on modern devices
+        self._medialib_playlists = []
         self._poll_stop = threading.Event()
         self._picker_frame = None
         self._main_frame = None
@@ -115,7 +138,17 @@ class RoblyApp(tk.Tk):
         self._refresh_picker()
 
     def _refresh_picker(self):
-        for w in self._picker_list.winfo_children():
+        # The poll loop schedules us via self.after(). Between scheduling and
+        # firing the user may have picked a device — that call path destroys
+        # the picker frame, invalidating self._picker_list. Bail early so we
+        # don't hit "bad window path name" for a widget that's already gone.
+        if self._picker_frame is None:
+            return
+        try:
+            children = list(self._picker_list.winfo_children())
+        except tk.TclError:
+            return
+        for w in children:
             w.destroy()
         try:
             devices = find_all_devices()
@@ -151,23 +184,71 @@ class RoblyApp(tk.Tk):
         tk.Label(info, text=subtitle, fg=DIM, bg=PANEL,
                  font=("Consolas", 9), anchor=tk.W).pack(fill=tk.X)
 
-        tk.Label(row, text="  Open →  ", fg=LINK, bg=PANEL,
-                 font=("Consolas", 11, "bold")).pack(side=tk.RIGHT)
+        # iOS device with no pair record yet → offer Pair button; otherwise
+        # the whole row is clickable to open normally.
+        needs_pair = (descriptor.get("type") == "touch"
+                      and descriptor.get("transport") == "libusb"
+                      and not descriptor.get("paired", True))
+        if needs_pair:
+            tk.Label(row, text="  🔒 Pair with iPod  ", fg="#f9e2af",
+                     bg=PANEL, font=("Consolas", 11, "bold")
+                     ).pack(side=tk.RIGHT)
+            action = lambda _e, d=descriptor: self._pair_device(d)
+        else:
+            tk.Label(row, text="  Open →  ", fg=LINK, bg=PANEL,
+                     font=("Consolas", 11, "bold")).pack(side=tk.RIGHT)
+            action = lambda _e, d=descriptor: self._pick_device(d)
 
         for w in (row,) + tuple(row.winfo_children()) + tuple(info.winfo_children()):
-            w.bind("<Button-1>", lambda _e, d=descriptor: self._pick_device(d))
-            # Hover effect
+            w.bind("<Button-1>", action)
             w.bind("<Enter>", lambda _e, r=row: r.configure(bg=ROW_HI))
             w.bind("<Leave>", lambda _e, r=row: r.configure(bg=PANEL))
 
     def _picker_subtitle(self, d: dict) -> str:
         if d["type"] == "touch":
             uid = d.get("serial", "")
-            return f"    iOS device via usbmuxd  ·  UDID {uid[:16]}…"
+            transport = d.get("transport", "amds")
+            transport_name = ("via AMDS (iTunes required)" if transport == "amds"
+                              else "via libusb (standalone)")
+            pair_note = ("" if d.get("paired", True) else "  ·  unpaired")
+            return f"    iOS device {transport_name}  ·  UDID {uid[:16]}…{pair_note}"
         m = d.get("model", "?")
         f = d.get("family", "?")
         mount = d.get("mount", "")
         return f"    Mass storage  ·  {mount}  ·  Family {f}  ·  Model {m}"
+
+    def _pair_device(self, descriptor: dict):
+        """Handle first-time pairing for a libusb-visible iPod."""
+        name = descriptor.get("name", "iPod")
+        if not messagebox.askyesno(
+                "Pair with iPod",
+                f"Pair robly with {name}?\n\n"
+                f"A 'Trust This Computer?' dialog will appear on the iPod. "
+                f"Tap 'Trust' to complete.\n\n"
+                f"(This creates a new pair record under "
+                f"%LOCALAPPDATA%\\robly\\pairs\\ — iTunes' pair records are "
+                f"left untouched.)"):
+            return
+        self._picker_status.config(text=f"  Pairing with {name} — tap Trust on iPod…")
+        self.update_idletasks()
+
+        def task():
+            try:
+                Device.pair(descriptor, wait_for_trust_ms=60_000)
+            except Exception as e:
+                self.after(0, self._pair_failed, name, e)
+                return
+            self.after(0, self._pair_succeeded, name)
+
+        threading.Thread(target=task, daemon=True).start()
+
+    def _pair_succeeded(self, name):
+        self._picker_status.config(text=f"  ✓ Paired with {name}. Refreshing…")
+        self._refresh_picker()
+
+    def _pair_failed(self, name, err):
+        self._picker_status.config(text=f"  Pairing failed: {err}")
+        messagebox.showerror("Pairing failed", f"Could not pair with {name}:\n\n{err}")
 
     def _pick_device(self, descriptor: dict):
         """User clicked a device — connect and switch to the main UI."""
@@ -347,7 +428,34 @@ class RoblyApp(tk.Tk):
             self._db = None
             print(f"(no iTunesDB: {e})")
 
+        # Modern devices (iOS ~7+) have no iTunesDB — their library lives in
+        # MediaLibrary.sqlitedb. Read it so the Library tab still shows tracks.
+        self._medialib = None
+        self._medialib_playlists = []
+        if self._db is None:
+            try:
+                from robly import medialib_reader as _ml
+                if _ml.has_medialib(self._device.afc):
+                    lib = _ml.read_from_device(self._device)
+                    self._medialib = [_ModernTrack(d) for d in lib["tracks"]]
+                    self._medialib_playlists = lib["playlists"]
+                    print(f"(modern library: {len(self._medialib)} tracks, "
+                          f"{len(self._medialib_playlists)} playlists)")
+            except Exception as e:
+                print(f"(medialib read failed: {e})")
+
         self._refresh()
+
+        # Read device capabilities and auto-decide the sync/signing form, then
+        # show the readout in the Details pane. Purely additive — if anything
+        # here fails, fall back silently to the info-only display above.
+        try:
+            from robly import capabilities as _caps_mod
+            caps = self._device.capabilities()
+            decision = _caps_mod.decide_sync_form(caps)
+            self._set_detail(_caps_mod.summarize(caps, decision))
+        except Exception as e:
+            print(f"(capabilities unavailable: {e})")
 
     def _set_status(self, text: str, connected: bool):
         self.dot.config(fg=GREEN if connected else RED)
@@ -376,8 +484,13 @@ class RoblyApp(tk.Tk):
                 artists = len({t.artist for t in self._db.tracks if t.artist})
                 self.context_var.set(
                     f" 🎵 iTunesDB — {len(self._db.tracks)} tracks by {artists} artists")
+            elif self._medialib:
+                artists = len({t.artist for t in self._medialib if t.artist})
+                self.context_var.set(
+                    f" 🎵 MediaLibrary (modern) — {len(self._medialib)} tracks "
+                    f"by {artists} artists · read-only")
             else:
-                self.context_var.set(" 🎵 iTunesDB — no tracks (or database not readable)")
+                self.context_var.set(" 🎵 No music library (or not readable)")
         else:
             self.context_var.set(f" 📂 {self._device.music_root}")
 
@@ -391,15 +504,24 @@ class RoblyApp(tk.Tk):
         if self._device is None:
             return
 
-        # Populate Library tab (grouped: artist → album → track)
-        self._lib_iid_to_track = {}  # tree iid -> Track
-        if not self._db or not self._db.tracks:
-            self.lib_tree.insert("", tk.END,
-                                 text="⚠ No iTunesDB on device (or empty)",
+        # Populate Library tab (grouped: artist → album → track). Source is the
+        # iTunesDB on old iPods, or MediaLibrary.sqlitedb (modern) via _medialib.
+        self._lib_iid_to_track = {}  # tree iid -> Track / _ModernTrack
+        if self._db and self._db.tracks:
+            tracks = self._db.tracks
+        elif self._medialib:
+            tracks = self._medialib
+        else:
+            tracks = []
+        if not tracks:
+            msg = ("⚠ No music library on device — factory-reset or never "
+                   "synced. Sync at least one song from iTunes to create it, "
+                   "then reconnect here.")
+            self.lib_tree.insert("", tk.END, text=msg,
                                  values=("", "", "", ""))
         else:
             grouped = {}
-            for t in self._db.tracks:
+            for t in tracks:
                 a  = t.artist or "(Unknown Artist)"
                 al = t.album  or "(Unknown Album)"
                 grouped.setdefault(a, {}).setdefault(al, []).append(t)
@@ -423,15 +545,17 @@ class RoblyApp(tk.Tk):
                             tags=(t.afc_path,))
                         self._lib_iid_to_track[iid] = t
 
-        # Populate Filesystem tab (device-appropriate root, lazy children)
-        music_root = self._device.music_root  # /iTunes_Control/Music or /iPod_Control/Music
+        # Populate Filesystem tab starting at the AFC root — user can browse
+        # everything the device exposes (Music, Books, PhotoData, DCIM,
+        # Recordings, etc.), not just the music folder. On iPod Touch AFC is
+        # rooted at the Media partition, so `/` is exactly the right entry.
         root = self.fs_tree.insert(
             "", tk.END, iid="__root__",
-            text=f"{ICON_DIR} {music_root}",
+            text=f"{ICON_DIR} /",
             values=("", "dir"),
-            tags=(music_root,), open=True,
+            tags=("/",), open=True,
         )
-        self._load_dir(music_root, root)
+        self._load_dir("/", root)
 
     # ── Filesystem tab (raw AFC) ────────────────────────────────────────────
     def _load_dir(self, path: str, parent_iid: str):
@@ -1075,6 +1199,14 @@ class RoblyApp(tk.Tk):
         tracks = self._selected_tracks()
         if not tracks:
             messagebox.showinfo("Edit track", "Pick a track first."); return
+        if any(getattr(t, "modern", False) for t in tracks):
+            messagebox.showinfo(
+                "Edit track",
+                "Editing metadata isn't supported on modern (MediaLibrary."
+                "sqlitedb) devices yet — that needs the AirTraffic write path, "
+                "which is still being reverse-engineered. Reading + downloading "
+                "works.")
+            return
         if len(tracks) == 1:
             self._open_edit_track_dialog(tracks[0])
         else:
@@ -1084,6 +1216,13 @@ class RoblyApp(tk.Tk):
         if not self._device: return
         tracks = self._selected_tracks()
         if not tracks: return
+        if any(getattr(t, "modern", False) for t in tracks):
+            messagebox.showinfo(
+                "Delete from iPod",
+                "Deleting isn't supported on modern (MediaLibrary.sqlitedb) "
+                "devices yet — that needs the AirTraffic write path, still being "
+                "reverse-engineered. Reading + downloading works.")
+            return
         n = len(tracks)
         if n == 1:
             t = tracks[0]
@@ -1305,12 +1444,17 @@ class RoblyApp(tk.Tk):
         win.bind("<Escape>", lambda e: win.destroy())
 
     def _download_all(self):
-        """Download every track from iTunesDB to a local folder."""
+        """Download every track from iTunesDB to a local folder.
+
+        On the Filesystem tab (or when there's no readable iTunesDB, e.g. a
+        modern device whose library is MediaLibrary.sqlitedb) this instead does
+        a raw recursive filesystem mirror via `_download_fs_tree`.
+        """
         if not self._device:
             messagebox.showinfo("Download All", "No device connected."); return
-        if not self._db or not self._db.tracks:
-            messagebox.showinfo("Download All",
-                                "No iTunesDB / no tracks on device."); return
+        # Filesystem tab, or no iTunesDB -> raw recursive filesystem copy.
+        if self._current_tab() == "filesystem" or not self._db or not self._db.tracks:
+            return self._download_fs_tree()
         dest = filedialog.askdirectory(title="Pick local folder for downloaded music")
         if not dest: return
 
@@ -1366,6 +1510,73 @@ class RoblyApp(tk.Tk):
 
         threading.Thread(target=task, daemon=True).start()
 
+    def _download_fs_tree(self):
+        """Raw recursive filesystem mirror. Downloads everything under the
+        selected folder (or the whole media partition if a file/nothing is
+        selected) to a local directory, preserving the tree. Works on any
+        device — the way to pull music off a modern iPod (MediaLibrary.sqlitedb)."""
+        if not self._device:
+            messagebox.showinfo("Download All", "No device connected."); return
+
+        # Decide the remote root: the selected dir, the parent of a selected
+        # file, or the whole partition.
+        root = "/"
+        sel = self._selected_path() if self._current_tab() == "filesystem" else None
+        if sel:
+            try:
+                st = self._device.afc.stat(sel)
+                root = sel if st.get("st_ifmt") == "S_IFDIR" \
+                    else str(PurePosixPath(sel).parent)
+            except Exception:
+                root = "/"
+
+        dest = filedialog.askdirectory(
+            title=f"Pick local folder to mirror  {root}")
+        if not dest: return
+        if not messagebox.askyesno(
+                "Download filesystem",
+                f"Recursively download everything under:\n  {root}\n\n"
+                f"into:\n  {dest}\n\n"
+                f"Existing files are skipped. Cancel any time from the popup."):
+            return
+
+        self._download_cancel.clear()
+        prog = self._open_progress_window(f"Download {root}", 0,
+                                          on_cancel=self._download_cancel.set)
+
+        def on_file(n, total, item):
+            self.after(0, self._update_progress_window, prog, n, total,
+                       item.get("display", "?"))
+
+        def task():
+            err_msg = None
+            results = []
+            try:
+                results = self._device.download_tree(
+                    root, dest,
+                    skip_existing=True,
+                    progress=on_file,
+                    cancel_event=self._download_cancel,
+                )
+            except Exception as e:
+                err_msg = str(e)
+            self.after(0, self._close_progress_window, prog)
+            if err_msg:
+                self.after(0, messagebox.showerror, "Download failed", err_msg)
+                return
+            ok = sum(1 for r in results if r["status"] == "ok")
+            sk = sum(1 for r in results if r["status"] == "skipped")
+            er = sum(1 for r in results if r["status"].startswith("error"))
+            by = sum(r.get("bytes", 0) for r in results if r["status"] == "ok")
+            cancelled = self._download_cancel.is_set()
+            title = "Download cancelled" if cancelled else "Download filesystem"
+            msg = (f"{'CANCELLED. ' if cancelled else ''}"
+                   f"{ok} downloaded ({_fmt_size(by)}), {sk} skipped, "
+                   f"{er} errors — {len(results)} files under {root}.")
+            self.after(0, messagebox.showinfo, title, msg)
+
+        threading.Thread(target=task, daemon=True).start()
+
     # ── Progress-window helpers (used by Download All, maybe more later) ────
     def _open_progress_window(self, title: str, total: int, on_cancel):
         win = tk.Toplevel(self)
@@ -1403,6 +1614,10 @@ class RoblyApp(tk.Tk):
         try:
             prog["count"].set(f"{n} / {total}")
             prog["file"].set(name)
+            # total may only be known once enumeration finishes (tree download),
+            # so keep the bar's maximum in sync with the reported total.
+            if total and prog["bar"]["maximum"] != total:
+                prog["bar"]["maximum"] = total
             prog["bar"]["value"] = n
         except tk.TclError:
             pass  # window was destroyed

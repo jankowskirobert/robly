@@ -5,6 +5,7 @@ AMDS listens on TCP 127.0.0.1:27015 and speaks the usbmuxd protocol.  We
 bypass Apple's MobileDevice.dll entirely — just send framed plist messages
 over the socket.
 """
+from __future__ import annotations
 import socket
 import struct
 import plistlib

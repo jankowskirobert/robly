@@ -1,0 +1,350 @@
+/* robly documentation — Catppuccin Mocha inspired */
+:root {
+  --bg:        #1e1e2e;
+  --bg-alt:   #181825;
+  --bg-panel: #313244;
+  --bg-hover: #45475a;
+  --fg:        #cdd6f4;
+  --fg-dim:   #a6adc8;
+  --fg-mute:  #6c7086;
+  --accent:   #cba6f7;
+  --link:     #89b4fa;
+  --green:    #a6e3a1;
+  --yellow:   #f9e2af;
+  --red:      #f38ba8;
+  --peach:    #fab387;
+  --teal:     #94e2d5;
+
+  --radius: 8px;
+  --sidebar-w: 280px;
+  --content-max: 900px;
+  --mono: "JetBrains Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.7 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* ─── Layout ─── */
+.layout { display: flex; min-height: 100vh; }
+.sidebar {
+  width: var(--sidebar-w);
+  min-width: var(--sidebar-w);
+  background: var(--bg-alt);
+  border-right: 1px solid var(--bg-panel);
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  overflow-y: auto;
+  padding: 24px 0;
+}
+.sidebar-brand {
+  padding: 0 24px 20px;
+  border-bottom: 1px solid var(--bg-panel);
+  margin-bottom: 16px;
+}
+.sidebar-brand h1 {
+  margin: 0;
+  font-size: 24px;
+  color: var(--accent);
+  letter-spacing: -0.02em;
+}
+.sidebar-brand p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--fg-mute);
+  font-family: var(--mono);
+}
+.sidebar nav {
+  padding: 0 12px;
+}
+.sidebar-heading {
+  padding: 12px 12px 4px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg-mute);
+  font-weight: 600;
+}
+.sidebar a {
+  display: block;
+  padding: 7px 12px;
+  color: var(--fg-dim);
+  font-size: 14px;
+  border-radius: var(--radius);
+  transition: background 0.1s, color 0.1s;
+  text-decoration: none;
+}
+.sidebar a:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.sidebar a.active {
+  background: var(--bg-panel);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.content {
+  flex: 1;
+  padding: 48px 64px 96px;
+  max-width: var(--content-max);
+  margin: 0 auto;
+}
+
+/* ─── Typography ─── */
+h1, h2, h3, h4 {
+  margin-top: 2.5em;
+  margin-bottom: 0.6em;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+h1 { font-size: 40px; color: var(--fg); margin-top: 0; }
+h2 { font-size: 28px; color: var(--accent); }
+h3 { font-size: 20px; color: var(--fg); }
+h4 { font-size: 16px; color: var(--fg-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+
+section {
+  scroll-margin-top: 20px;
+  padding-top: 20px;
+}
+section + section {
+  border-top: 1px solid var(--bg-panel);
+}
+
+p { color: var(--fg-dim); }
+
+code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: var(--bg-alt);
+  color: var(--peach);
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--bg-panel);
+}
+
+pre {
+  background: var(--bg-alt);
+  border: 1px solid var(--bg-panel);
+  border-radius: var(--radius);
+  padding: 16px;
+  overflow-x: auto;
+  margin: 20px 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+}
+pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--fg);
+  font-size: inherit;
+}
+
+/* ─── Callout boxes ─── */
+.callout {
+  border-left: 4px solid var(--link);
+  background: rgba(137, 180, 250, 0.06);
+  padding: 12px 16px;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  margin: 20px 0;
+  font-size: 14px;
+}
+.callout.warn { border-color: var(--yellow); background: rgba(249, 226, 175, 0.06); }
+.callout.danger { border-color: var(--red); background: rgba(243, 139, 168, 0.06); }
+.callout.tip { border-color: var(--green); background: rgba(166, 227, 161, 0.06); }
+.callout strong { color: var(--fg); }
+
+/* ─── Tables ─── */
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 20px 0;
+  font-size: 14px;
+  background: var(--bg-alt);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+th, td {
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--bg-panel);
+}
+th {
+  background: var(--bg-panel);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+tr:last-child td { border-bottom: 0; }
+td code { font-size: 0.85em; }
+
+/* ─── Cards for module reference ─── */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+  margin: 24px 0;
+}
+.card {
+  background: var(--bg-alt);
+  border: 1px solid var(--bg-panel);
+  border-radius: var(--radius);
+  padding: 20px;
+  transition: border-color 0.15s, transform 0.15s;
+}
+.card:hover {
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+.card h4 {
+  margin: 0 0 8px;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 15px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.card p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--fg-dim);
+}
+.card .badge {
+  display: inline-block;
+  font-size: 10px;
+  padding: 2px 8px;
+  background: var(--bg-panel);
+  color: var(--fg-dim);
+  border-radius: 3px;
+  margin-left: 8px;
+  vertical-align: middle;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* ─── Hero ─── */
+.hero {
+  text-align: center;
+  padding: 60px 20px 40px;
+  border-bottom: 1px solid var(--bg-panel);
+  margin: -48px -64px 40px;
+  background: linear-gradient(180deg, var(--bg-alt) 0%, var(--bg) 100%);
+}
+.hero h1 {
+  font-size: 56px;
+  margin: 0 0 8px;
+  color: var(--accent);
+  font-weight: 700;
+}
+.hero .tagline {
+  font-size: 18px;
+  color: var(--fg-dim);
+  margin-bottom: 20px;
+}
+.hero .badges {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hero .badges span {
+  padding: 4px 10px;
+  background: var(--bg-panel);
+  border-radius: 100px;
+  color: var(--fg-dim);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* ─── Ascii diagrams ─── */
+.diagram {
+  background: var(--bg-alt);
+  border-left: 4px solid var(--teal);
+  padding: 16px;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg);
+  overflow-x: auto;
+  white-space: pre;
+  margin: 20px 0;
+}
+
+/* ─── Anchor links inline ─── */
+h2 .anchor, h3 .anchor {
+  opacity: 0;
+  margin-left: 8px;
+  color: var(--fg-mute);
+  font-weight: normal;
+  transition: opacity 0.1s;
+}
+h2:hover .anchor, h3:hover .anchor { opacity: 1; }
+
+/* ─── Tag pills ─── */
+.tag {
+  display: inline-block;
+  padding: 1px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--bg-panel);
+  color: var(--teal);
+  border-radius: 3px;
+}
+.tag.touch { color: var(--link); }
+.tag.classic { color: var(--peach); }
+
+/* ─── Two-column feature list ─── */
+.compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin: 20px 0;
+}
+.compare .col {
+  background: var(--bg-alt);
+  padding: 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--bg-panel);
+}
+.compare .col h4 {
+  margin-top: 0;
+}
+
+/* ─── Responsive ─── */
+@media (max-width: 900px) {
+  .layout { flex-direction: column; }
+  .sidebar { position: static; width: 100%; height: auto; min-width: 0; }
+  .content { padding: 32px 20px 60px; }
+  .hero { margin: -32px -20px 30px; padding: 40px 20px; }
+  .hero h1 { font-size: 40px; }
+  h1 { font-size: 32px; }
+  h2 { font-size: 24px; }
+  .compare { grid-template-columns: 1fr; }
+}
+
+/* ─── highlight.js overrides (works even when JS fails) ─── */
+.hljs { background: transparent !important; color: var(--fg); }
+.hljs-keyword, .hljs-selector-tag { color: var(--accent); }
+.hljs-string, .hljs-attr { color: var(--green); }
+.hljs-number, .hljs-literal { color: var(--peach); }
+.hljs-comment, .hljs-quote { color: var(--fg-mute); font-style: italic; }
+.hljs-function, .hljs-title { color: var(--link); }
+.hljs-built_in, .hljs-type { color: var(--teal); }
+.hljs-variable, .hljs-name { color: var(--fg); }

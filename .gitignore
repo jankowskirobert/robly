@@ -45,3 +45,9 @@ frida_*.txt
 # Claude Code local state
 .claude/settings.local.json
 .claude/statsig/
+
+# ─── Driver install helpers ─────────────────────────────────────────────
+# Bundled Zadig is committed on purpose so end users don't have to
+# download it separately. But keep temp extraction artifacts out of git:
+drivers/*.zip
+drivers/libusbK-*/
