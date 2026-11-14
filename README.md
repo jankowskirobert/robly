@@ -37,7 +37,15 @@ robly is a from-scratch pure-Python implementation of:
 
 ### Requirements
 
-- **Windows 10/11**
+- **Windows 10/11, Linux, or macOS**
+  - iPod Classic / Nano / Video / 4G-5G (mass storage) works on all three — it's
+    plain filesystem I/O over the mounted volume (drive letter on Windows,
+    `/run/media/<user>/…` or `/media/…` on Linux, `/Volumes/…` on macOS).
+  - iPod Touch / iPhone (iOS) needs a usbmuxd endpoint: Apple Mobile Device
+    Service on Windows (ships with iTunes), or the `usbmuxd` daemon from
+    [libimobiledevice](https://libimobiledevice.org/) on Linux/macOS
+    (`sudo apt install usbmuxd libimobiledevice6` on Debian/Ubuntu). Set
+    `USBMUXD_SOCKET_ADDRESS` to override the socket location.
 - **Python 3.9+** (also tested on 3.14)
 - **iTunes installed** — needed for the Apple Mobile Device Service (Windows kernel driver) and, on first plug-in, to create the trust-pair record for iOS devices in `%PROGRAMDATA%\Apple\Lockdown\`. You don't need to *use* iTunes; installing it is enough. Not required at all for iPod Classic — that uses plain USB Mass Storage.
 - **iPod paired at least once with iTunes** — for iOS devices only. You'll see the "Trust this computer?" prompt on the device screen. This creates the `.plist` under `%PROGRAMDATA%\Apple\Lockdown\` that robly needs to open a session.

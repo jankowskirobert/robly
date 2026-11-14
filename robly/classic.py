@@ -28,11 +28,21 @@ Hash algorithm required per model:
 """
 from __future__ import annotations
 import os
+import sys
+import re
 import string
 import shutil
-import ctypes
-from ctypes import wintypes
+import getpass
+import subprocess
 from pathlib import Path
+
+# ctypes/wintypes are only needed for the Windows-native safe-eject path.
+# The import is harmless on Linux/macOS, but keep it lazy-friendly.
+import ctypes
+try:
+    from ctypes import wintypes
+except Exception:  # pragma: no cover - non-Windows without wintypes
+    wintypes = None
 
 from .itunesdb import iTunesDB
 from .itunesdb_writer import (add_track,
@@ -48,26 +58,32 @@ IPOD_CONTROL = "iPod_Control"
 # ─── Detection ──────────────────────────────────────────────────────────────
 
 def find_classic_ipods() -> list[dict]:
-    """Scan Windows drive letters for mounted iPods (Classic, Nano, Video).
+    """Scan all mounted volumes for iPods (Classic, Nano, Video, 4G/5G).
+
+    Cross-platform: on Windows this walks drive letters (E:\\, F:\\ …); on
+    Linux/macOS it walks real mountpoints (``/run/media/<user>/IPOD``,
+    ``/media/<user>/IPOD``, ``/Volumes/IPOD`` …). A volume counts as an iPod
+    when it has an ``iPod_Control`` directory at its root.
 
     Returns descriptor dicts with keys: type, mount, name, model, family,
     serial, sysinfo (dict).
     """
+    roots = _windows_drive_roots() if os.name == "nt" else _unix_mount_roots()
     found = []
-    for letter in string.ascii_uppercase:
-        root = f"{letter}:\\"
+    seen = set()
+    for root in roots:
+        if root in seen:
+            continue
+        seen.add(root)
         try:
-            if not os.path.exists(root):
-                continue
             control_dir = os.path.join(root, IPOD_CONTROL)
             if not os.path.isdir(control_dir):
                 continue
             # This IS an iPod — grab metadata
             sysinfo = _read_sysinfo(control_dir)
-            display_letter = letter
             name = (sysinfo.get("visibleName")
                     or sysinfo.get("ModelNumStr")
-                    or f"iPod ({display_letter}:)")
+                    or f"iPod ({root})")
             found.append({
                 "type": "classic",
                 "mount": root,
@@ -81,6 +97,62 @@ def find_classic_ipods() -> list[dict]:
         except Exception:
             pass
     return found
+
+
+def _windows_drive_roots() -> list[str]:
+    """Every existing drive letter root: 'C:\\', 'E:\\', …"""
+    roots = []
+    for letter in string.ascii_uppercase:
+        root = f"{letter}:\\"
+        try:
+            if os.path.exists(root):
+                roots.append(root)
+        except Exception:
+            pass
+    return roots
+
+
+def _demangle_mount(field: str) -> str:
+    """Decode the octal escapes (``\\040`` for space, etc.) that /proc/mounts
+    and /etc/mtab use for whitespace and backslashes in paths."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _unix_mount_roots() -> list[str]:
+    """Candidate volume roots on Linux/macOS.
+
+    Combines the live mount table (``/proc/mounts``) with the directories that
+    desktop auto-mounters use, so we catch an iPod however it got mounted.
+    """
+    candidates: set[str] = set()
+
+    # 1. Live mount table (Linux). macOS has no /proc/mounts — the dir scan
+    #    below (/Volumes) covers it.
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    candidates.add(_demangle_mount(parts[1]))
+    except OSError:
+        pass
+
+    # 2. Common auto-mount parents. udisks2/GNOME use /run/media/<user>/<label>,
+    #    older setups /media/<user> or /media, macOS uses /Volumes.
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = os.environ.get("USER", "")
+    parents = [f"/run/media/{user}", f"/media/{user}", "/media",
+               "/run/media", "/mnt", "/Volumes"]
+    for parent in parents:
+        try:
+            for name in os.listdir(parent):
+                candidates.add(os.path.join(parent, name))
+        except OSError:
+            pass
+
+    return [c for c in candidates if os.path.isdir(c)]
 
 
 def _read_sysinfo(control_dir: str) -> dict:
@@ -149,14 +221,17 @@ class ClassicDevice:
     def eject(self, physical_eject: bool = True) -> None:
         """Flush + dismount the iPod's volume so it can be unplugged safely.
 
-        Equivalent to Windows' 'Safely Remove Hardware' — locks the volume
-        (fails if some file is still open), tells the filesystem to flush,
-        then dismounts. If `physical_eject` is True, also tries
-        `IOCTL_STORAGE_EJECT_MEDIA` (harmless if the device isn't ejectable
-        like a CD).
+        Windows: locks the volume (fails if some file is still open), flushes,
+        dismounts, and optionally sends ``IOCTL_STORAGE_EJECT_MEDIA``.
+        Linux: unmounts via ``udisksctl`` (same path the desktop uses — no root
+        needed) and, when `physical_eject`, powers the USB device off.
+        macOS: ``diskutil eject``.
         """
-        drive = self.mount.rstrip("\\").rstrip(":") + ":"
-        _win32_eject_volume(drive, physical_eject=physical_eject)
+        if os.name == "nt":
+            drive = self.mount.rstrip("\\").rstrip(":") + ":"
+            _win32_eject_volume(drive, physical_eject=physical_eject)
+        else:
+            _unix_eject_volume(self.mount, physical_eject=physical_eject)
 
     def _path(self, *parts) -> str:
         return os.path.join(self.mount, IPOD_CONTROL, *parts)
@@ -182,6 +257,12 @@ class ClassicDevice:
             raise RuntimeError(
                 f"iPod at {self.mount!r} disappeared. Reconnect and eject cleanly?"
             )
+
+    def capabilities(self, refresh: bool = False) -> dict:
+        """Mass-storage iPods have no lockdown capability dicts (that's an
+        iOS/lockdownd concept). Return the same empty shape Device uses so
+        callers can treat both device classes interchangeably."""
+        return {"base": {}, "itunes": {}, "fairplay": {}}
 
     # ── iTunesDB ───────────────────────────────────────────────────────────
     def read_itunesdb(self) -> bytes:
@@ -490,7 +571,84 @@ def _sanitize_filename(name: str) -> str:
 
 def _sanitize_local(name: str) -> str:
     import re
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip() or "track.mp3"
+    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip() or "track.mp3"
+    return _cap_filename(safe)
+
+
+def _cap_filename(name: str, max_bytes: int = 255) -> str:
+    """Keep a filename within the filesystem's NAME_MAX (255 bytes on ext4 and
+    most Linux/macOS filesystems), truncating the stem but keeping the
+    extension. Operates on UTF-8 bytes so multibyte names cut cleanly — without
+    it, long names fail the copy with [Errno 36] File name too long."""
+    if len(name.encode("utf-8")) <= max_bytes:
+        return name
+    stem, ext = os.path.splitext(name)
+    budget = max_bytes - len(ext.encode("utf-8"))
+    if budget <= 0:
+        return name.encode("utf-8")[:max_bytes].decode("utf-8", "ignore") or "track"
+    stem = stem.encode("utf-8")[:budget].decode("utf-8", "ignore").rstrip()
+    return (stem + ext) if stem else ("track" + ext)
+
+
+# ─── Unix volume eject (Linux / macOS) ─────────────────────────────────────
+
+def _device_for_mount(mount_point: str) -> str | None:
+    """Resolve a mountpoint back to its block device via /proc/mounts."""
+    mount_point = mount_point.rstrip("/") or "/"
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and _demangle_mount(parts[1]).rstrip("/") == mount_point:
+                    return parts[0]
+    except OSError:
+        pass
+    return None
+
+
+def _unix_eject_volume(mount_point: str, *, physical_eject: bool = True) -> None:
+    """Safe-eject on Linux/macOS. Mirrors the semantics of the Win32 path."""
+    mp = mount_point.rstrip("/") or "/"
+
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(["diskutil", "eject", mp],
+                           check=True, capture_output=True, text=True)
+            return
+        except FileNotFoundError:
+            raise OSError("`diskutil` not found — cannot eject on this system")
+        except subprocess.CalledProcessError as e:
+            raise OSError((e.stderr or e.stdout or str(e)).strip())
+
+    # Linux. Prefer udisksctl: it runs unprivileged for user-mounted media and
+    # matches whatever auto-mounted the iPod in the first place.
+    errors = []
+    dev = _device_for_mount(mp)
+    if shutil.which("udisksctl") and dev:
+        try:
+            subprocess.run(["udisksctl", "unmount", "-b", dev],
+                           check=True, capture_output=True, text=True)
+            if physical_eject:
+                # Best effort — powers the USB bridge down. Harmless if denied.
+                subprocess.run(["udisksctl", "power-off", "-b", dev],
+                               capture_output=True, text=True)
+            return
+        except subprocess.CalledProcessError as e:
+            errors.append((e.stderr or e.stdout or str(e)).strip())
+
+    # Fallback: plain umount (may require privileges / the volume being idle).
+    if shutil.which("umount"):
+        try:
+            subprocess.run(["umount", mp],
+                           check=True, capture_output=True, text=True)
+            return
+        except subprocess.CalledProcessError as e:
+            errors.append((e.stderr or e.stdout or str(e)).strip())
+
+    raise OSError(
+        f"could not unmount {mp!r}"
+        + (": " + "; ".join(x for x in errors if x) if errors else
+           " — no udisksctl/umount available"))
 
 
 # ─── Win32 volume eject ────────────────────────────────────────────────────

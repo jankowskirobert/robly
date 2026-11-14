@@ -318,9 +318,12 @@ class Device:
     def _safety_snapshot(self, db_bytes: bytes) -> str:
         """Save a copy of iTunesDB just before a write. Automatic rescue if
         the write fails mid-flight and the on-device copy gets truncated."""
-        base = os.path.join(os.environ.get("LOCALAPPDATA",
-                                            os.path.expanduser("~")),
-                            "robly", "backups")
+        if os.name == "nt":
+            root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        else:
+            root = (os.environ.get("XDG_DATA_HOME")
+                    or os.path.expanduser("~/.local/share"))
+        base = os.path.join(root, "robly", "backups")
         os.makedirs(base, exist_ok=True)
         # Keep the last few — one file per session start
         ts = time.strftime("%Y%m%d_%H%M%S")
@@ -993,4 +996,20 @@ def _sanitize_path_component(name: str) -> str:
     only characters that are invalid in filenames."""
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip()
     safe = re.sub(r"\s+", " ", safe)
-    return safe or "track.mp3"
+    return _cap_filename(safe or "track.mp3")
+
+
+def _cap_filename(name: str, max_bytes: int = 255) -> str:
+    """Keep a filename within the filesystem's NAME_MAX (255 bytes on ext4 and
+    most Linux/macOS filesystems), truncating the stem but keeping the
+    extension. Operates on UTF-8 bytes so multibyte names cut cleanly. Without
+    this, long names (e.g. classical tracks with many performers) fail the
+    download with [Errno 36] File name too long."""
+    if len(name.encode("utf-8")) <= max_bytes:
+        return name
+    stem, ext = os.path.splitext(name)
+    budget = max_bytes - len(ext.encode("utf-8"))
+    if budget <= 0:
+        return name.encode("utf-8")[:max_bytes].decode("utf-8", "ignore") or "track"
+    stem = stem.encode("utf-8")[:budget].decode("utf-8", "ignore").rstrip()
+    return (stem + ext) if stem else ("track" + ext)

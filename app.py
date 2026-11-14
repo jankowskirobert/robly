@@ -48,6 +48,22 @@ def _sanitize_local(name: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip() or "download"
 
 
+def _cap_filename(name: str, max_bytes: int = 255) -> str:
+    """Keep a single filename component within the filesystem's byte limit
+    (NAME_MAX = 255 bytes on ext4 and most Linux/macOS filesystems). Truncates
+    the stem but preserves the extension. Works on UTF-8 bytes, not characters,
+    so multibyte names (ü, ö, ä, …) are cut on a valid boundary."""
+    if len(name.encode("utf-8")) <= max_bytes:
+        return name
+    stem, ext = os.path.splitext(name)
+    budget = max_bytes - len(ext.encode("utf-8"))
+    if budget <= 0:
+        # Degenerate (extension alone over the limit) — hard-cap the whole name.
+        return name.encode("utf-8")[:max_bytes].decode("utf-8", "ignore") or "download"
+    stem = stem.encode("utf-8")[:budget].decode("utf-8", "ignore").rstrip()
+    return (stem + ext) if stem else ("download" + ext)
+
+
 def _fmt_size(b) -> str:
     try: b = int(b)
     except: return "?"
@@ -157,10 +173,13 @@ class RoblyApp(tk.Tk):
             self._picker_status.config(text=f"Scan error: {e}")
 
         if not devices:
+            storage_hint = ("mounts as a drive letter (E:, F:, …)"
+                            if os.name == "nt" else
+                            "mounts as a volume (/run/media, /media, …)")
             self._picker_status.config(text=(
                 "  No iPods detected.\n\n"
                 "  Plug one in via USB.  Touch/iPhone → shows up over usbmuxd;\n"
-                "  Classic / Nano / Video → mounts as a drive letter (E:, F:, …)."
+                f"  Classic / Nano / Video / 4G-5G → {storage_hint}."
             ))
             return
         self._picker_status.config(text=f"  Found {len(devices)} device(s)")
@@ -225,9 +244,8 @@ class RoblyApp(tk.Tk):
                 f"Pair robly with {name}?\n\n"
                 f"A 'Trust This Computer?' dialog will appear on the iPod. "
                 f"Tap 'Trust' to complete.\n\n"
-                f"(This creates a new pair record under "
-                f"%LOCALAPPDATA%\\robly\\pairs\\ — iTunes' pair records are "
-                f"left untouched.)"):
+                f"(This creates a new pair record in robly's own store — "
+                f"the system pair records are left untouched.)"):
             return
         self._picker_status.config(text=f"  Pairing with {name} — tap Trust on iPod…")
         self.update_idletasks()
@@ -300,7 +318,11 @@ class RoblyApp(tk.Tk):
                         font=("Consolas", 10))
         style.configure("Treeview.Heading", background=TOP_BG, foreground=ACCENT,
                         font=("Consolas", 10, "bold"))
-        style.map("Treeview", background=[("selected", ROW_HI)])
+        # Make the selection clearly visible (the old grey was easy to miss):
+        # a solid blue highlight with dark text, both focused and unfocused.
+        style.map("Treeview",
+                  background=[("selected", LINK)],
+                  foreground=[("selected", BG)])
         # Notebook (tab bar) styling matched to the dark theme
         style.configure("TNotebook", background=BG, borderwidth=0)
         style.configure("TNotebook.Tab", background=PANEL, foreground=DIM,
@@ -372,7 +394,11 @@ class RoblyApp(tk.Tk):
         lib_vsb.pack(side=tk.RIGHT, fill=tk.Y)
         self.lib_tree.pack(fill=tk.BOTH, expand=True)
         self.lib_tree.bind("<<TreeviewSelect>>", self._on_lib_select)
-        self.lib_tree.bind("<Button-3>", self._on_lib_right_click)
+        # Post the context menu on button RELEASE, not press: if we post on
+        # press, the physical button-up lands in the just-opened menu and closes
+        # it, forcing the user to keep holding the button. Posting on release
+        # means the button is already up, so the menu stays until the next click.
+        self.lib_tree.bind("<ButtonRelease-3>", self._on_lib_right_click)
         self.lib_tree.bind("<Double-Button-1>", lambda e: self._edit_selected_tracks())
 
         # ── Filesystem tab (raw AFC browser) ────────────────────────────
@@ -450,10 +476,13 @@ class RoblyApp(tk.Tk):
         # show the readout in the Details pane. Purely additive — if anything
         # here fails, fall back silently to the info-only display above.
         try:
-            from robly import capabilities as _caps_mod
-            caps = self._device.capabilities()
-            decision = _caps_mod.decide_sync_form(caps)
-            self._set_detail(_caps_mod.summarize(caps, decision))
+            # Lockdown capabilities only exist on iOS (Touch/iPhone) devices.
+            # Mass-storage iPods have none — skip the readout for them.
+            if getattr(self._device, "device_type", "") == "touch":
+                from robly import capabilities as _caps_mod
+                caps = self._device.capabilities()
+                decision = _caps_mod.decide_sync_form(caps)
+                self._set_detail(_caps_mod.summarize(caps, decision))
         except Exception as e:
             print(f"(capabilities unavailable: {e})")
 
@@ -655,6 +684,23 @@ class RoblyApp(tk.Tk):
         self.detail.insert(tk.END, text)
         self.detail.config(state=tk.DISABLED)
 
+    def _grab_modal(self, win):
+        """Make `win` a modal dialog, deferring the grab until it's viewable.
+
+        On X11 (Linux) `grab_set()` raises 'grab failed: window not viewable'
+        when called before the Toplevel has actually been mapped. We retry on
+        the event loop until the window is up (or give up quietly)."""
+        win.transient(self)
+        def _try_grab(attempt=0):
+            if not win.winfo_exists():
+                return
+            try:
+                win.grab_set()
+            except tk.TclError:
+                if attempt < 40:
+                    win.after(25, lambda: _try_grab(attempt + 1))
+        win.after(0, _try_grab)
+
     # ── Toolbar actions ─────────────────────────────────────────────────────
     def _active_tree(self):
         """Return (tree, item_type_for_focused_row)."""
@@ -678,6 +724,11 @@ class RoblyApp(tk.Tk):
     def _download(self):
         if not self._device:
             messagebox.showinfo("Download", "No device connected."); return
+        # On the Library tab, reuse the track/folder download (handles single
+        # tracks and whole artist/album nodes) so the toolbar button and the
+        # right-click menu behave identically.
+        if self._current_tab() == "library":
+            return self._download_selected_tracks()
         path = self._selected_path()
         if not path:
             messagebox.showinfo("Download",
@@ -1180,19 +1231,133 @@ class RoblyApp(tk.Tk):
         tracks = self._selected_tracks()
         if not tracks: return
         n = len(tracks)
+        # Describe what was clicked so a folder download reads naturally.
+        clicked_is_group = self._lib_iid_to_track.get(iid) is None
+        if n == 1:
+            label_dl = "Download…"
+        elif clicked_is_group:
+            label_dl = f"Download folder ({n} tracks)…"
+        else:
+            label_dl = f"Download {n} tracks…"
         label_edit   = "Edit metadata…" if n == 1 else f"Edit metadata for {n} tracks…"
         label_delete = "Delete from iPod" if n == 1 else f"Delete {n} tracks from iPod"
 
         menu = tk.Menu(self, tearoff=0, bg=PANEL, fg=FG,
                        activebackground=ROW_HI, activeforeground=FG,
                        font=("Consolas", 9), borderwidth=0)
+        menu.add_command(label=label_dl,     command=self._download_selected_tracks)
+        menu.add_separator()
         menu.add_command(label=label_edit,   command=self._edit_selected_tracks)
         menu.add_separator()
         menu.add_command(label=label_delete, command=self._delete_selected_tracks)
+        # Post the menu and KEEP it posted after the mouse button is released.
+        # The menu's own grab dismisses it on a left-click elsewhere or when an
+        # item is chosen. Releasing grab immediately (as the classic recipe
+        # does) makes X11 close the menu the instant button-3 is released, which
+        # forces the user to keep holding the button — exactly what we don't
+        # want. On Windows tk_popup blocks until dismissal, so release there.
         try:
             menu.tk_popup(evt.x_root, evt.y_root)
         finally:
-            menu.grab_release()
+            if os.name == "nt":
+                menu.grab_release()
+
+    # ── Library download (single track or whole artist/album folder) ────────
+    def _track_download_name(self, t) -> str:
+        """A readable local filename for a Track/_ModernTrack. Extension comes
+        from the on-device path (fallback .mp3); the whole name is capped to the
+        filesystem's byte limit so very long names (classical, etc.) don't fail
+        with 'File name too long'. When a name has to be truncated, the track id
+        is appended so distinct tracks that now share a prefix don't collide."""
+        path = getattr(t, "afc_path", "") or ""
+        ext = os.path.splitext(path)[1] or ".mp3"
+        stem = _sanitize_local(
+            f"{t.artist or 'Unknown'} - {t.title or ('track' + str(getattr(t, 'id', '')))}")
+        full = stem + ext
+        if len(full.encode("utf-8")) <= 255:
+            return full
+        # Truncated — reserve room for a unique " [id]" tag before the extension.
+        tag = f" [{getattr(t, 'id', '')}]"
+        budget = 255 - len((tag + ext).encode("utf-8"))
+        cut = stem.encode("utf-8")[:max(budget, 1)].decode("utf-8", "ignore").rstrip()
+        return (cut or "track") + tag + ext
+
+    def _download_selected_tracks(self):
+        """Download whatever is selected in the Library tree. One track → Save
+        As dialog; several tracks or an artist/album folder → pick a folder and
+        copy each track into it (with progress + Cancel). Works on both AFC
+        (Touch) and mass-storage (Classic) devices — both expose read_file()."""
+        if not self._device:
+            messagebox.showinfo("Download", "No device connected."); return
+        tracks = self._selected_tracks()
+        if not tracks:
+            messagebox.showinfo("Download",
+                                "Pick a track, album or artist first."); return
+        if len(tracks) == 1:
+            self._download_one_track(tracks[0])
+        else:
+            self._download_tracks_to_folder(tracks)
+
+    def _download_one_track(self, t):
+        path = getattr(t, "afc_path", "") or ""
+        if not path:
+            messagebox.showinfo("Download",
+                "This track has no file location recorded, so it can't be "
+                "downloaded."); return
+        dest = filedialog.asksaveasfilename(
+            title="Save track as", initialfile=self._track_download_name(t))
+        if not dest: return
+
+        def task():
+            try:
+                data = self._device.afc.read_file(path)
+                with open(dest, "wb") as f: f.write(data)
+                self.after(0, messagebox.showinfo, "Done", f"Saved to:\n{dest}")
+            except Exception as e:
+                self.after(0, messagebox.showerror, "Download failed", str(e))
+        threading.Thread(target=task, daemon=True).start()
+
+    def _download_tracks_to_folder(self, tracks: list):
+        dest_dir = filedialog.askdirectory(
+            title=f"Pick local folder for {len(tracks)} track(s)")
+        if not dest_dir: return
+
+        self._download_cancel.clear()
+        total = len(tracks)
+        prog = self._open_progress_window("Download", total,
+                                          on_cancel=self._download_cancel.set)
+
+        def task():
+            ok = skipped = errors = missing = 0
+            for n, t in enumerate(tracks, 1):
+                if self._download_cancel.is_set():
+                    break
+                display = f"{t.artist or '?'} — {t.title or '?'}"
+                self.after(0, self._update_progress_window, prog, n, total, display)
+                path = getattr(t, "afc_path", "") or ""
+                if not path:
+                    missing += 1
+                    continue
+                local = os.path.join(dest_dir, self._track_download_name(t))
+                if os.path.exists(local):
+                    skipped += 1
+                    continue
+                try:
+                    data = self._device.afc.read_file(path)
+                    with open(local, "wb") as f: f.write(data)
+                    ok += 1
+                except Exception as e:
+                    errors += 1
+                    print(f"[download] {display}: {e}")
+            self.after(0, self._close_progress_window, prog)
+            cancelled = self._download_cancel.is_set()
+            title = "Download cancelled" if cancelled else "Download"
+            msg = (f"{'CANCELLED. ' if cancelled else ''}"
+                   f"{ok} downloaded, {skipped} already present, "
+                   f"{missing} without a file, {errors} errors — "
+                   f"out of {total} selected.")
+            self.after(0, messagebox.showinfo, title, msg)
+        threading.Thread(target=task, daemon=True).start()
 
     def _edit_selected_tracks(self):
         if not self._device: return
@@ -1261,7 +1426,7 @@ class RoblyApp(tk.Tk):
         win.title(f"Bulk edit — {n} tracks")
         win.configure(bg=BG)
         win.geometry("600x420")
-        win.transient(self); win.grab_set()
+        self._grab_modal(win)
 
         tk.Label(win, text=f"Editing {n} tracks together:",
                  fg=DIM, bg=BG, font=("Consolas", 9)
@@ -1363,7 +1528,7 @@ class RoblyApp(tk.Tk):
         win.title("Edit track on iPod")
         win.configure(bg=BG)
         win.geometry("560x340")
-        win.transient(self); win.grab_set()
+        self._grab_modal(win)
 
         tk.Label(win, text="Editing track on iPod:",
                  fg=DIM, bg=BG, font=("Consolas", 9)
@@ -1584,7 +1749,7 @@ class RoblyApp(tk.Tk):
         win.geometry("520x180")
         win.configure(bg=BG)
         win.resizable(False, False)
-        win.transient(self); win.grab_set()
+        self._grab_modal(win)
 
         tk.Label(win, text=title, fg=ACCENT, bg=BG,
                  font=("Consolas", 12, "bold")).pack(pady=(14, 4))
@@ -1683,10 +1848,13 @@ class RoblyApp(tk.Tk):
             self._go_back_to_picker(); return
         name = self._device.info().get("DeviceName", "iPod")
         is_classic = self._device.device_type == "classic"
+        eject_how = ("the same as clicking 'Safely Remove Hardware' in the "
+                     "Windows tray" if os.name == "nt" else
+                     "unmounts the volume via udisks, the same as ejecting it "
+                     "in the file manager")
         prompt = (f"Safely eject '{name}'?\n\n"
                   f"For Classic/Mass-Storage iPods this flushes the disk cache "
-                  f"and dismounts the volume — the same as clicking 'Safely "
-                  f"Remove Hardware' in Windows tray.\n\n"
+                  f"and dismounts the volume — {eject_how}.\n\n"
                   f"After this you can safely unplug the cable."
                   if is_classic else
                   f"Disconnect from '{name}'?\n\n"
@@ -1712,9 +1880,11 @@ class RoblyApp(tk.Tk):
                 f"have files open on the iPod, then try again.")
             return
         if is_classic:
+            where = ("The drive letter will disappear from Windows Explorer."
+                     if os.name == "nt" else
+                     "The volume will disappear from your file manager.")
             messagebox.showinfo("Ejected",
-                f"'{name}' is now safe to unplug.\nThe drive letter will "
-                f"disappear from Windows Explorer.")
+                f"'{name}' is now safe to unplug.\n{where}")
         else:
             messagebox.showinfo("Disconnected", f"Session with '{name}' closed.")
         self._device = None

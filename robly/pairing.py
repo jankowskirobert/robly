@@ -26,6 +26,7 @@ no subprocess to openssl.
 """
 from __future__ import annotations
 import os
+import sys
 import time
 import uuid
 import plistlib
@@ -124,18 +125,32 @@ def generate_pair_material(device_public_key_pem: bytes) -> dict:
 # ─── Pair record I/O ──────────────────────────────────────────────────────
 
 def robly_pair_dir() -> Path:
-    """Where robly stores pair records it creates itself."""
-    base = Path(os.environ.get("LOCALAPPDATA",
-                               Path.home() / "AppData" / "Local"))
+    """Where robly stores pair records it creates itself (per-user, writable)."""
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA",
+                                   Path.home() / "AppData" / "Local"))
+    else:
+        # XDG base dir on Linux/macOS.
+        base = Path(os.environ.get("XDG_DATA_HOME",
+                                   Path.home() / ".local" / "share"))
     p = base / "robly" / "pairs"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def itunes_pair_dir() -> Path:
-    """iTunes's own pair record location — read-only fallback."""
-    return Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) \
-        / "Apple" / "Lockdown"
+    """System lockdown pair-record store — read-only fallback.
+
+    These records are created by iTunes (Windows), Apple's usbmuxd (macOS) or
+    `idevicepair pair` / usbmuxd (Linux). robly reads them to open a session
+    without re-pairing.
+    """
+    if os.name == "nt":
+        return Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) \
+            / "Apple" / "Lockdown"
+    if sys.platform == "darwin":
+        return Path("/var/db/lockdown")
+    return Path("/var/lib/lockdown")
 
 
 def save_pair_record(udid: str, record: dict) -> Path:
