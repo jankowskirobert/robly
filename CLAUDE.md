@@ -1,23 +1,38 @@
-# robly — kontekst projektu
+# robly — project context
 
-## Kontekst prawny i misja
+## Legal context and mission
 
-Wszystko, co powstaje w tym projekcie, mieści się w ramach unijnych przepisów o **prawie do naprawy (right to repair)** — m.in. dyrektywy i rozporządzeń UE promujących naprawialność oraz przeciwdziałanie marnotrawstwu sprzętu elektronicznego.
+Everything created in this project falls within the EU **right to repair**
+framework — including the EU directives and regulations that promote
+repairability and counteract the waste of electronic equipment.
 
-Cel projektu:
+Project goals:
 
-- **Ratowanie starego sprzętu przed staniem się elektrośmieciem.** Działające urządzenia nie powinny trafiać na wysypisko tylko dlatego, że producent wycofał wsparcie.
-- **Przeciwdziałanie "brickowaniu" przez producenta.** Odcięcie wsparcia po stronie usług/serwera (np. aktywacji, synchronizacji, autoryzacji) potrafi zamienić sprawne urządzenie w bezużyteczny kawałek elektroniki. robly przeciwdziała utracie dostępu właściciela do własnego, legalnie posiadanego urządzenia.
-- **Przedłużenie żywotności i wsparcia urządzenia.** Chcemy, aby właściciel zachował pełny dostęp i funkcjonalność niezależnie od decyzji biznesowych producenta.
+- **Rescuing old hardware from becoming e-waste.** Working devices should not
+  end up in a landfill just because the manufacturer dropped support.
+- **Counteracting manufacturer "bricking".** Cutting off support on the
+  service/server side (e.g. activation, sync, authorization) can turn a working
+  device into a useless piece of electronics. robly counteracts the owner losing
+  access to their own, legally owned device.
+- **Extending the device's lifespan and support.** We want the owner to retain
+  full access and functionality regardless of the manufacturer's business
+  decisions.
 
-W tym celu w projekcie prowadzimy **inżynierię wsteczną (reverse engineering) rozwiązań Apple** — nierzadko kontrowersyjnych lub celowo utrudniających naprawę/interoperacyjność. Analizujemy w czasie rzeczywistym, jak działa urządzenie (format bazy iTunesDB, protokoły, warstwa sterownika/USB itd.), wyłącznie po to, by:
+To this end the project performs **reverse engineering of Apple's solutions** —
+often controversial ones, or ones deliberately obstructing repair/
+interoperability. We analyze in real time how the device works (the iTunesDB
+database format, protocols, the driver/USB layer, etc.) solely in order to:
 
-1. zrozumieć działanie posiadanego urządzenia,
-2. odtworzyć interoperacyjność, którą producent ograniczył lub porzucił,
-3. przywrócić i przedłużyć wsparcie dla sprzętu, który inaczej stałby się bezużyteczny.
+1. understand how the owned device works,
+2. restore the interoperability the manufacturer limited or abandoned,
+3. restore and extend support for hardware that would otherwise become useless.
 
-Jest to legalny, dozwolony użytek w kontekście prawa do naprawy i interoperacyjności — nie służy obchodzeniu zabezpieczeń w celach piractwa ani naruszaniu cudzej własności, lecz zachowaniu dostępu właściciela do jego własnego urządzenia.
+This is lawful, permitted use in the context of the right to repair and
+interoperability — it is not meant to circumvent protections for the sake of
+piracy or to infringe on anyone else's property, but to preserve the owner's
+access to their own device.
 
-## Uruchamianie
+## Running
 
-- Odpalaj przez `uv run app.py` (wymaga `nassl==5.1.0` + Python 3.11 — pin wersji jest istotny).
+- Launch with `uv run app.py` (requires `nassl==5.1.0` + Python 3.11 — the
+  version pin matters).
