@@ -34,6 +34,15 @@ def wrap_tls(sock, host_cert: bytes, host_key: bytes):
         # requirement so we can negotiate them.
         try: ctx.minimum_version = ssl.TLSVersion.TLSv1
         except (ValueError, AttributeError): pass
+        # Old iOS lockdownd doesn't implement RFC 5746 secure renegotiation,
+        # so OpenSSL 3 (the default on modern Linux) refuses the handshake with
+        # "unsafe legacy renegotiation disabled". Re-enable the legacy connect
+        # the way iTunes does. The constant only exists on Python 3.12+, so
+        # fall back to the raw OpenSSL flag value (SSL_OP_LEGACY_SERVER_CONNECT).
+        try:
+            ctx.options |= ssl.OP_LEGACY_SERVER_CONNECT
+        except AttributeError:
+            ctx.options |= 0x4
         ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
         return ctx.wrap_socket(sock, server_side=False,
