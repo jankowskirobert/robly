@@ -1,0 +1,42 @@
+# Normalize line endings: store everything with LF in the repo.
+# Git auto-detects text vs binary; text files are checked in as LF.
+* text=auto eol=lf
+
+# Be explicit for the source/text types in this project.
+*.py    text eol=lf
+*.pyi   text eol=lf
+*.sh    text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.toml  text eol=lf
+*.cfg   text eol=lf
+*.ini   text eol=lf
+*.json  text eol=lf
+*.lock  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+.gitignore      text eol=lf
+.gitattributes  text eol=lf
+
+# Windows batch files must keep CRLF to run correctly.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Binary assets: never touch line endings.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.pdf   binary
+*.zip   binary
+*.gz    binary
+*.so    binary
+*.dll   binary
+*.dylib binary
+*.bin   binary
+*.db    binary
+*.ipod  binary
+*.mp3   binary
+*.m4a   binary
+*.aac   binary

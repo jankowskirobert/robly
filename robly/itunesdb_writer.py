@@ -11,11 +11,31 @@ Strategy:
 This is the minimum viable approach for iPod Touch 1G / iOS 1.1.2 iTunesDB.
 """
 from __future__ import annotations
+import os
 import struct
 
 
 def _u32(buf: bytes, off: int) -> int:
     return struct.unpack_from("<I", buf, off)[0]
+
+
+# Built-in templates for writing the FIRST track to an empty iTunesDB.
+#
+# add_track() normally clones an existing track's mhit (and an existing master-
+# playlist mhip) as a template. A factory-fresh iPod has zero tracks, so there
+# is nothing to clone. These two blobs (robly/itdb_templates/*.bin) are
+# known-good records captured from libgpod 0.8.3 writing one track to the empty
+# iPod 4G iTunesDB (version 0x73), with every per-track field zeroed.
+# _build_new_mhit / _build_new_mhip patch the per-track fields back in. The mhit
+# uses the same 584-byte header layout as iPod Touch 1G, so the existing cloner
+# works unchanged once handed one of these as the template.
+_TPL_DIR = os.path.join(os.path.dirname(__file__), "itdb_templates")
+with open(os.path.join(_TPL_DIR, "mhit_584.bin"), "rb") as _f:
+    MHIT_TEMPLATE_584 = _f.read()
+with open(os.path.join(_TPL_DIR, "mhip_120.bin"), "rb") as _f:
+    MHIP_TEMPLATE_120 = _f.read()
+assert len(MHIT_TEMPLATE_584) == 584, len(MHIT_TEMPLATE_584)
+assert len(MHIP_TEMPLATE_120) == 120, len(MHIP_TEMPLATE_120)
 
 
 def _build_string_mhod(mhod_type: int, text: str) -> bytes:
@@ -33,25 +53,62 @@ def _build_new_mhit(template_mhit: bytes, *, track_id: int, file_size: int,
                     title: str, artist: str, album: str,
                     location: str, file_type_label: str = "plik audio MPEG",
                     duration_ms: int = 0, bitrate: int = 0,
-                    sample_rate: int = 0, year: int = 0) -> bytes:
-    """Take an existing mhit blob (header + its mhods) and build a NEW one
-    keeping the 584-byte header layout but with new id/size and 5 string mhods."""
+                    sample_rate: int = 0, year: int = 0,
+                    dbid: bytes = None, ordinal: int = 1) -> bytes:
+    """Take an existing mhit blob and clone it, patching the fields the new
+    track cares about and zeroing the 5 offsets that we know point at album
+    artwork. Cloning-rather-than-zeroing is deliberate: iOS 1.x may rely on
+    some of the extended-metadata fields (dbid, timestamps, kind) being set
+    to values the device recognises, and building from zeros seems to make
+    the iPod's lockdown session close mid-upload.
+    """
     hdr_sz = _u32(template_mhit, 4)        # 584
     assert hdr_sz == 584, f"unexpected mhit hdr_sz={hdr_sz}"
 
-    # Copy the 584-byte mhit header verbatim, then patch fields
     header = bytearray(template_mhit[:hdr_sz])
     struct.pack_into("<I", header, 12, 5)            # n_mhod = 5
-    struct.pack_into("<I", header, 16, track_id)     # track id
+    struct.pack_into("<I", header, 16, track_id)
     struct.pack_into("<I", header, 20, 1)            # visible
     # +24..28 = file_type code, e.g. ' 3PM' = 'MP3 ' little-endian
     header[24:28] = b" 3PM"                          # "MP3 " stored as " 3PM" LE
-    struct.pack_into("<I", header, 28, 256)          # VBR flag (template uses 256)
+    # +0x1c stays 0: libgpod leaves it 0 for MP3. robly used to write 256 here
+    # ("VBR flag"), which deviated from libgpod and made some iPods refuse to
+    # play the track (click Play → straight back to the menu).
+    struct.pack_into("<I", header, 28, 0)
     struct.pack_into("<I", header, 36, file_size)
     struct.pack_into("<I", header, 40, duration_ms)
     struct.pack_into("<I", header, 52, year)
     struct.pack_into("<I", header, 56, bitrate)
-    struct.pack_into("<I", header, 60, sample_rate)
+    struct.pack_into("<I", header, 60, sample_rate)     # sample rate << 16
+
+    # Fields libgpod also writes that the older clone-only path missed. Patching
+    # them matters when starting from the built-in template (empty iPod), and is
+    # harmless/more-correct when cloning an existing track:
+    #   +0x88  sample rate as a 32-bit float (Hz)
+    #   +0x12c file size, duplicated
+    sr_hz = (sample_rate >> 16) if sample_rate else 0
+    struct.pack_into("<f", header, 0x88, float(sr_hz))
+    struct.pack_into("<I", header, 0x12c, file_size)
+
+    # Unique persistent track id (dbid), stored twice (+0x70 and +0xa8). Cloning
+    # used to inherit the template track's dbid, giving every added track the
+    # same id; always assign a fresh one so tracks stay distinct.
+    if dbid is None:
+        dbid = os.urandom(8)
+    header[0x70:0x78] = dbid
+    header[0xa8:0xb0] = dbid
+
+    # Neutralise leaked album artwork (see sanitize_leaked_artwork): zero the
+    # true artwork-cover offsets. NOTE: +0x90 and +0x1e0 are NOT artwork — a
+    # field-by-field diff against libgpod shows it writes them (12 and the track
+    # ordinal) even for tracks with no cover, and leaving them 0 is what made an
+    # iPod 4G bounce out of a track on Play. So set them to libgpod's values
+    # instead of zeroing them.
+    for off in (164, 184, 500):
+        struct.pack_into("<I", header, off, 0)
+    struct.pack_into("<I", header, 0x90, 12)            # libgpod constant
+    struct.pack_into("<I", header, 0x120, ordinal)      # per-track index
+    struct.pack_into("<I", header, 0x1e0, ordinal)      # per-track index
 
     # Build 5 mhods in iTunes order
     body = (
@@ -76,6 +133,54 @@ def _build_new_mhip(template_mhip: bytes, *, track_id: int, playlist_id: int) ->
     struct.pack_into("<I", out, 20, playlist_id)
     struct.pack_into("<I", out, 24, track_id)
     return bytes(out)
+
+
+def can_add_track(db: bytes) -> tuple[bool, str]:
+    """Check up-front whether :func:`add_track` can work on this iTunesDB.
+
+    ``add_track`` builds a new track record from either an existing ``mhit``
+    (cloned and patched) or, on an empty library, the built-in 584-byte
+    template. So an empty database is fine; the only case it can't handle is a
+    non-empty database whose existing ``mhit`` uses a header layout other than
+    584 bytes. Returns ``(ok, reason)`` where ``reason`` is an empty string when
+    ``ok`` is True, otherwise a short human-readable explanation for the user.
+
+    This lets the uploader fail fast *before* copying any audio onto the
+    device, instead of copying files that can never be registered.
+    """
+    try:
+        if db[:4] != b"mhbd":
+            return False, "not an iTunesDB"
+        pos = _u32(db, 4)                      # mhbd header length
+        mhsd1 = None
+        while pos + 16 <= len(db) and db[pos:pos+4] == b"mhsd":
+            h = _u32(db, pos + 4); t = _u32(db, pos + 8); ty = _u32(db, pos + 12)
+            if ty == 1:
+                mhsd1 = (pos, h); break
+            if t <= 0:
+                break
+            pos += t
+        if mhsd1 is None:
+            return False, "iTunesDB has no track list (mhsd type 1)"
+        off, h = mhsd1
+        mhlt_off = off + h
+        if db[mhlt_off:mhlt_off+4] != b"mhlt":
+            return False, "iTunesDB track list is malformed (no mhlt)"
+        count = _u32(db, mhlt_off + 8)
+        if count == 0:
+            return True, ""      # empty library → use the built-in template
+        first_mhit = mhlt_off + _u32(db, mhlt_off + 4)
+        if db[first_mhit:first_mhit+4] != b"mhit":
+            return False, "could not locate the first track record (mhit)"
+        hdr_sz = _u32(db, first_mhit + 4)
+        if hdr_sz != 584:
+            return False, (
+                f"this iPod uses an iTunesDB track format robly can't write yet "
+                f"(mhit header {hdr_sz} bytes; robly currently writes the "
+                f"584-byte iPod Touch layout).")
+        return True, ""
+    except Exception as e:
+        return False, f"could not parse the iTunesDB ({e})"
 
 
 def add_track(db: bytes, *, title: str, artist: str, album: str,
@@ -119,8 +224,13 @@ def add_track(db: bytes, *, title: str, artist: str, album: str,
         track_ids.append(_u32(db, p + 16))
         p += _u32(db, p + 8)
     insert_mhit_off = p                # right after last mhit
-    template_mhit_size = _u32(db, template_mhit_off + 8)
-    template_mhit = db[template_mhit_off:template_mhit_off + template_mhit_size]
+    if mhlt_count == 0:
+        # Empty library: nothing to clone — use the built-in template. The
+        # insert point is already correct (right after the mhlt header).
+        template_mhit = MHIT_TEMPLATE_584
+    else:
+        template_mhit_size = _u32(db, template_mhit_off + 8)
+        template_mhit = db[template_mhit_off:template_mhit_off + template_mhit_size]
 
     new_track_id = max(track_ids) + 1 if track_ids else 1
 
@@ -167,6 +277,11 @@ def add_track(db: bytes, *, title: str, artist: str, album: str,
                 seen_mhip += 1
             c_pos += tot
         if last_mhip_off is None:
+            # Empty master playlist: no mhip to clone — build from the template
+            # and insert it as the last child inside this mhyp (right after its
+            # existing mhods). group-id 0 matches what libgpod writes.
+            plist_targets.append((plist_type, master_off,
+                                  master_off + mhyp_tot, MHIP_TEMPLATE_120, 0))
             continue
         last_mhip_size = _u32(db, last_mhip_off + 8)
         template_mhip = db[last_mhip_off:last_mhip_off + last_mhip_size]
@@ -183,6 +298,7 @@ def add_track(db: bytes, *, title: str, artist: str, album: str,
         location=location, file_type_label=file_type_label,
         duration_ms=duration_ms, bitrate=bitrate,
         sample_rate=sample_rate, year=year,
+        ordinal=mhlt_count + 1,
     )
 
     new_mhips = []   # list parallel to plist_targets
@@ -384,6 +500,74 @@ def delete_track(db: bytes, track_id: int) -> bytes:
 
     assert len(out) == len(db) - delta
     return bytes(out)
+
+
+# Offsets inside the 584-byte mhit header we're confident carry
+# album-artwork references. Deduced by comparing Kayah tracks (which had
+# art) to what the old cloning writer produced (which inherited these
+# values, causing every uploaded song to show Kayah's cover).
+#
+# We only zero these five offsets — leaving everything else the way the
+# device wrote it. This means dbid, play counts, bookmarks, timestamps,
+# and other iTunes-side metadata on original tracks stay intact; only the
+# artwork pointer gets neutralised.
+_ARTWORK_OFFSETS = (144, 164, 184, 480, 500)
+
+
+def sanitize_leaked_artwork(db: bytes, only_ids: list = None
+                            ) -> tuple[bytes, int]:
+    """Neutralise inherited artwork references on tracks already in the DB.
+
+    Old versions of robly's writer cloned a template mhit and inherited the
+    template track's artwork_count / artwork_size / thumbnail_id fields,
+    so every uploaded song ended up displaying whatever the first track's
+    cover was. This walks every mhit and zeros the five known-artwork
+    offsets. Safe to run on a DB that mixes iTunes-added and robly-added
+    tracks — original tracks with real artwork will just lose the cover,
+    they don't lose the audio itself.
+
+    If `only_ids` is provided, only those track ids get touched. Useful
+    when the user wants to keep iTunes-added tracks' covers intact.
+
+    Returns (new_db_bytes, tracks_touched_count).
+    """
+    if db[:4] != b"mhbd":
+        raise ValueError("not an iTunesDB")
+
+    pos = _u32(db, 4)
+    mhsd1_off = None
+    while pos + 12 <= len(db):
+        if db[pos:pos+4] != b"mhsd": break
+        if _u32(db, pos + 12) == 1:
+            mhsd1_off = pos; break
+        pos += _u32(db, pos + 8)
+    if mhsd1_off is None:
+        return db, 0
+
+    mhsd1_hdr = _u32(db, mhsd1_off + 4)
+    mhlt_off = mhsd1_off + mhsd1_hdr
+    mhlt_hdr = _u32(db, mhlt_off + 4)
+    mhlt_count = _u32(db, mhlt_off + 8)
+
+    out = bytearray(db)
+    p = mhlt_off + mhlt_hdr
+    touched = 0
+    for _ in range(mhlt_count):
+        if out[p:p+4] != b"mhit":
+            break
+        mhit_tot = _u32(out, p + 8)
+        tid = _u32(out, p + 16)
+        if only_ids is None or tid in only_ids:
+            was_dirty = False
+            for off in _ARTWORK_OFFSETS:
+                if any(out[p + off:p + off + 4]):
+                    was_dirty = True
+                    struct.pack_into("<I", out, p + off, 0)
+            if was_dirty:
+                touched += 1
+        p += mhit_tot
+
+    return bytes(out), touched
 
 
 def edit_track_metadata(db: bytes, track_id: int, *,

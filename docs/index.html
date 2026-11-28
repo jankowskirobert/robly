@@ -1,0 +1,1043 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>robly — Documentation</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/styles/base16/atelier-forest-light.min.css" disabled>
+<script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/highlight.min.js"></script>
+</head>
+<body>
+
+<div class="layout">
+
+  <!-- ═══════════════ SIDEBAR ═══════════════ -->
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <h1>robly</h1>
+      <p>iPod music, without iTunes</p>
+    </div>
+
+    <nav>
+      <div class="sidebar-heading">Getting started</div>
+      <a href="#overview">Overview</a>
+      <a href="#quick-start">Quick start</a>
+      <a href="#device-families">Device families</a>
+
+      <div class="sidebar-heading">Architecture</div>
+      <a href="#repo-structure">Repo structure</a>
+      <a href="#stack-diagram">Stack diagram</a>
+      <a href="#modules">Module reference</a>
+
+      <div class="sidebar-heading">Deep dives</div>
+      <a href="#usbmux-lockdown">usbmux &amp; lockdown</a>
+      <a href="#afc-protocol">AFC protocol</a>
+      <a href="#itunesdb-format">iTunesDB format</a>
+      <a href="#hash58">hash58 algorithm</a>
+      <a href="#sync-flow">Sync flow</a>
+
+      <div class="sidebar-heading">Frontend</div>
+      <a href="#gui">GUI (app.py)</a>
+      <a href="#cli">CLI tools</a>
+      <a href="#safe-eject">Safe eject</a>
+
+      <div class="sidebar-heading">Reference</div>
+      <a href="#public-api">Public API</a>
+      <a href="#scripts-dir">scripts/</a>
+      <a href="#credits">Credits &amp; history</a>
+    </nav>
+  </aside>
+
+  <!-- ═══════════════ CONTENT ═══════════════ -->
+  <main class="content">
+
+    <div class="hero">
+      <h1>robly</h1>
+      <div class="tagline">
+        A pure-Python iTunes replacement<br>
+        for iPod Touch 1G and iPod Classic 4G.
+      </div>
+      <div class="badges">
+        <span>Python 3.9+</span>
+        <span>Windows</span>
+        <span>iOS 1.1.2</span>
+        <span>libgpod-verified hash58</span>
+        <span>No iTunes needed for sync</span>
+      </div>
+    </div>
+
+    <!-- ─── OVERVIEW ─── -->
+    <section id="overview">
+      <h2>Overview <a href="#overview" class="anchor">#</a></h2>
+      <p>
+        <strong>robly</strong> lets you browse the music library on an old iPod
+        and add or remove tracks without launching iTunes. It supports two
+        completely different device families under one unified interface:
+      </p>
+      <ul>
+        <li>
+          <span class="tag touch">Touch</span>
+          <strong>iPod Touch 1G</strong> running iOS 1.1.2 — talks over
+          <code>usbmuxd</code>, <code>lockdownd</code> and AFC, requires a valid
+          <code>hash58</code> signature in <code>iTunesDB</code>, and needs a
+          specific dance of notifications to make the iPod's UI show the
+          "Synchronizing…" screen.
+        </li>
+        <li>
+          <span class="tag classic">Classic</span>
+          <strong>iPod Classic / Nano / Video / iPod 4G</strong> — mounts as a
+          plain USB disk. Everything is direct file I/O. iPod 4G doesn't sign
+          its database at all, so we just write and go.
+        </li>
+      </ul>
+      <p>
+        The tool is pure Python (only third-party dep is <code>nassl</code>, a
+        legacy OpenSSL wrapper needed for SSL 3.0 handshake with iOS 1.1.2).
+      </p>
+    </section>
+
+    <!-- ─── QUICK START ─── -->
+    <section id="quick-start">
+      <h2>Quick start <a href="#quick-start" class="anchor">#</a></h2>
+
+      <h3>GUI</h3>
+<pre><code class="language-shell">python app.py</code></pre>
+      <p>
+        On launch you get a device picker. Plug an iPod in and it appears
+        automatically within a few seconds. Click it, browse your library.
+      </p>
+
+      <h3>CLI — upload</h3>
+<pre><code class="language-shell">python upload.py "song.mp3"
+python upload.py "C:\Music\Adele - 19"      # whole folder recursively
+python upload.py "song.mp3" --title X --artist Y --album Z --year 2024</code></pre>
+
+      <h3>CLI — download</h3>
+<pre><code class="language-shell">python download.py "D:\my_iPod_backup"                           # all music
+python download.py "D:\my_iPod_backup" --template "{artist}/{album}/{title}.mp3"
+python download.py --db-only iTunesDB.bin                        # just the database
+python download.py --restore iTunesDB.bin                        # write it back</code></pre>
+
+      <h3>Python API</h3>
+<pre><code class="language-python">from robly import find_all_devices, connect
+
+with connect(find_all_devices()[0]) as dev:
+    dev.info()                          # {DeviceName, ProductType, ...}
+    dev.backup_itunesdb("db.bin")       # save a backup
+    dev.upload_music_batch([
+        "song1.mp3",
+        {"path": "song2.mp3", "title": "X", "artist": "Y", "folder": "F03"},
+    ])
+    dev.download_music("output/")       # everything to local disk
+    dev.eject()                         # safely disconnect</code></pre>
+    </section>
+
+    <!-- ─── DEVICE FAMILIES ─── -->
+    <section id="device-families">
+      <h2>Two device families <a href="#device-families" class="anchor">#</a></h2>
+
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>Touch / iPhone (iOS)</th>
+            <th>Classic / Nano / Video</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Python class</strong></td>
+            <td><code>robly.Device</code></td>
+            <td><code>robly.ClassicDevice</code></td>
+          </tr>
+          <tr>
+            <td><strong>Transport</strong></td>
+            <td>usbmuxd on <code>127.0.0.1:27015</code></td>
+            <td>Windows drive letter (<code>E:\</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>Trust needed</strong></td>
+            <td>pair record + ValidatePair + SSL</td>
+            <td>none</td>
+          </tr>
+          <tr>
+            <td><strong>Root folder</strong></td>
+            <td><code>/iTunes_Control/…</code></td>
+            <td><code>/iPod_Control/…</code></td>
+          </tr>
+          <tr>
+            <td><strong>Database access</strong></td>
+            <td>AFC over USB tunnel</td>
+            <td>Regular file open/read/write</td>
+          </tr>
+          <tr>
+            <td><strong>Sync UI</strong></td>
+            <td>notification_proxy + flock</td>
+            <td>Reloads on volume dismount</td>
+          </tr>
+          <tr>
+            <td><strong>DB signature</strong></td>
+            <td>hash58 (HMAC-SHA1)</td>
+            <td>none (4G) / hash58 (5G+)</td>
+          </tr>
+          <tr>
+            <td><strong>Safe disconnect</strong></td>
+            <td>close sockets</td>
+            <td>Win32 <code>FSCTL_DISMOUNT_VOLUME</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout tip">
+        <strong>Unified interface.</strong> Both classes expose the same public
+        methods so the GUI, CLI, and any embedding script don't have to
+        branch on device type. See the
+        <a href="#public-api">Public API reference</a> for the shared surface.
+      </div>
+    </section>
+
+    <!-- ─── REPO STRUCTURE ─── -->
+    <section id="repo-structure">
+      <h2>Repository layout <a href="#repo-structure" class="anchor">#</a></h2>
+<pre><code>robly/
+├── app.py                # Tkinter GUI
+├── upload.py             # CLI: upload MP3(s) to iPod
+├── download.py           # CLI: download library + iTunesDB
+├── README.md
+├── DOCUMENTATION.md      # Markdown mirror of this site
+├── robly/                # Python package
+│   ├── __init__.py
+│   ├── usbmux.py         # usbmuxd client (Windows)
+│   ├── lockdown.py       # lockdownd + ValidatePair + StartSession
+│   ├── nassl_wrap.py     # legacy OpenSSL wrapper (SSL 3.0 + AES256-SHA)
+│   ├── afc.py            # Apple File Conduit protocol
+│   ├── notification_proxy.py   # syncWillStart / syncDidFinish
+│   ├── itunesdb.py       # mhbd parser → tracks
+│   ├── itunesdb_writer.py     # inserting new tracks
+│   ├── itunesdb_hash.py       # hash58 (libgpod port)
+│   ├── backup.py         # MobileBackup restore (Library/*)
+│   ├── device.py         # Touch high-level API
+│   └── classic.py        # Classic (mass storage) + Win32 eject
+└── scripts/              # Everything not part of the app
+    ├── re/               # Reverse-engineering (disasm, hooks, probes)
+    ├── tests/            # Manual dev tests
+    ├── sync_experiments/ # Historical sync flow iterations
+    ├── frida_xp/         # Frida scripts for XP + iTunes 11.2
+    ├── apimon/           # API Monitor traces
+    ├── backup_dump/      # Historical iTunesDB snapshots
+    ├── firmware/         # Extracted iPod firmware
+    ├── pcaps/            # USBPcap captures
+    ├── pcap_decoded/     # Decoded frames
+    └── dumps/            # Loose text logs from RE</code></pre>
+    </section>
+
+    <!-- ─── STACK DIAGRAM ─── -->
+    <section id="stack-diagram">
+      <h2>The stack, bottom to top <a href="#stack-diagram" class="anchor">#</a></h2>
+
+      <p>Touch iPod (iOS 1.1.2) — everything traverses USB via usbmuxd:</p>
+
+      <div class="diagram">          ┌──────────────────────────────────────────────┐
+          │            robly.Device / GUI                │
+          ├──────────────────────────────────────────────┤
+          │  itunesdb_writer  · itunesdb_hash · backup   │
+          │  itunesdb         · notification_proxy       │
+          ├──────────────────────────────────────────────┤
+          │  robly.afc  (Apple File Conduit)             │
+          ├──────────────────────────────────────────────┤
+          │  SSL 3.0 (nassl / OpenSSL 1.0.2 legacy)      │
+          ├──────────────────────────────────────────────┤
+          │  robly.lockdown  (ValidatePair, StartSession)│
+          ├──────────────────────────────────────────────┤
+          │  robly.usbmux   (tunnel to device port)      │
+          ├──────────────────────────────────────────────┤
+          │  usbmuxd (127.0.0.1:27015)                   │
+          ├──────────────────────────────────────────────┤
+          │            USB Bulk Endpoint                 │
+          └──────────────────────────────────────────────┘
+                              │
+                       ┌──────┴──────┐
+                       │  iPod Touch │
+                       └─────────────┘</div>
+
+      <p>Classic iPod — the whole stack collapses to filesystem I/O:</p>
+
+      <div class="diagram">          ┌──────────────────────────────────────────────┐
+          │       robly.ClassicDevice / GUI              │
+          ├──────────────────────────────────────────────┤
+          │  itunesdb_writer  · itunesdb_hash            │
+          │  itunesdb         · _FilesystemAFC adapter   │
+          ├──────────────────────────────────────────────┤
+          │  os.path · shutil.copyfile · open("rb"/"wb") │
+          ├──────────────────────────────────────────────┤
+          │  NTFS / FAT32 (Windows drive letter)         │
+          ├──────────────────────────────────────────────┤
+          │            USB Mass Storage                  │
+          └──────────────────────────────────────────────┘
+                              │
+                       ┌──────┴──────┐
+                       │ iPod Classic│
+                       └─────────────┘</div>
+    </section>
+
+    <!-- ─── MODULE REFERENCE ─── -->
+    <section id="modules">
+      <h2>Module reference <a href="#modules" class="anchor">#</a></h2>
+      <p>Every file in the <code>robly/</code> package, one card each.</p>
+
+      <div class="card-grid">
+
+        <div class="card">
+          <h4>usbmux.py</h4>
+          <p>Client for Apple's local <code>usbmuxd</code> daemon. Lists
+             connected iOS devices and opens TCP-like tunnels to individual
+             ports on them.</p>
+        </div>
+
+        <div class="card">
+          <h4>lockdown.py</h4>
+          <p>Talks to <code>lockdownd</code> on port 62078. Runs QueryType →
+             ValidatePair → StartSession, then <code>start_service</code> for
+             AFC and friends.</p>
+        </div>
+
+        <div class="card">
+          <h4>nassl_wrap.py</h4>
+          <p>SSL 3.0 client using legacy OpenSSL 1.0.2. Needed because iOS 1.1.2
+             won't negotiate anything modern.</p>
+        </div>
+
+        <div class="card">
+          <h4>afc.py</h4>
+          <p>Apple File Conduit protocol. Read, write, list, stat, flock —
+             the whole surface. Contains the fix for the head-body FILE_OPEN
+             gotcha.</p>
+        </div>
+
+        <div class="card">
+          <h4>notification_proxy.py</h4>
+          <p>Wraps <code>com.apple.mobile.notification_proxy</code>. Posts
+             <code>syncWillStart</code> / <code>syncDidFinish</code> to make
+             the iPod release its <code>lock_sync</code> lock and reload the
+             library.</p>
+        </div>
+
+        <div class="card">
+          <h4>itunesdb.py</h4>
+          <p>Reads the mhbd container. Walks mhsd → mhlt → mhit → mhod chunks.
+             Emits a flat list of <code>Track</code> dataclasses with metadata
+             and AFC-form paths.</p>
+        </div>
+
+        <div class="card">
+          <h4>itunesdb_writer.py</h4>
+          <p>Adds a track without breaking existing structure. Clones the
+             first mhit as a template, patches fields, splices into mhlt +
+             both master playlists, fixes all parent size/count fields.</p>
+        </div>
+
+        <div class="card">
+          <h4>itunesdb_hash.py</h4>
+          <p>Computes the <code>hash58</code> signature that iPod firmware
+             validates before showing tracks. HMAC-SHA1 with a key derived
+             from UDID via AES S-box tricks + SHA1 of a fixed constant.</p>
+        </div>
+
+        <div class="card">
+          <h4>backup.py</h4>
+          <p>MobileBackup restore client — the only way to write into
+             <code>Library/Preferences/*</code> on iOS 1.1.2 (AFC has no
+             permission there). Historical, still useful for prefs.</p>
+        </div>
+
+        <div class="card">
+          <h4>device.py</h4>
+          <p>The <code>Device</code> class for Touch/iPhone. All the lockdown +
+             AFC + notification_proxy plumbing is hidden behind
+             <code>upload_music</code>, <code>download_music</code>, etc.</p>
+        </div>
+
+        <div class="card">
+          <h4>classic.py</h4>
+          <p>The <code>ClassicDevice</code> class. Detects mounted iPods by
+             scanning drive letters for <code>iPod_Control</code>. Includes a
+             Win32 safe-eject implementation.</p>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ─── USBMUX + LOCKDOWN DEEP DIVE ─── -->
+    <section id="usbmux-lockdown">
+      <h2>usbmux &amp; lockdown deep dive <a href="#usbmux-lockdown" class="anchor">#</a></h2>
+
+      <p>
+        Apple's iTunes install ships a Windows service called <em>Apple Mobile
+        Device Service</em> that runs <code>usbmuxd</code>. It listens on
+        <code>localhost:27015</code> and speaks a simple plist protocol:
+      </p>
+
+<pre><code class="language-plaintext">┌──────────┬──────────┬──────────┬──────────┬─────────────┐
+│ size     │ version  │ msg_type │ tag      │ payload     │
+│ u32 LE   │ u32 = 1  │ u32 = 8  │ u32 =seq │ UTF-8 plist │
+└──────────┴──────────┴──────────┴──────────┴─────────────┘</code></pre>
+
+      <p>Two operations we care about:</p>
+
+<pre><code class="language-python"># List devices — returns their DeviceID, SerialNumber (=UDID),
+# ProductID, ConnectionType.
+usbmux.list_devices()
+
+# Open a "tunnel" — a TCP-like socket to a port on the iPod, multiplexed
+# through the shared USB endpoint.
+sock = usbmux.connect_tunnel(device_id, 62078)</code></pre>
+
+      <p>
+        Once you have a tunnel to port <strong>62078</strong>, you're talking
+        to <code>lockdownd</code>. Frames there are <code>u32 body_length</code>
+        big-endian, followed by a plist XML request. Every request is a dict
+        with a <code>Request</code> key and gets back a dict with
+        <code>Result: Success</code> or <code>Result: Failure</code>.
+      </p>
+
+      <p>The handshake sequence for iOS 1.1.2, verified by hooking iTunes 11.2:</p>
+
+      <ol>
+        <li>
+          <code>{"Request": "QueryType"}</code> — expect
+          <code>{"Type": "com.apple.mobile.lockdown"}</code>.
+        </li>
+        <li>
+          <strong>ValidatePair</strong> — the critical step that grants trust
+          state.
+<pre><code class="language-python">{"Request": "ValidatePair",
+ "ProtocolVersion": "2",
+ "PairRecord": {"HostID": &lt;host_id&gt;}}</code></pre>
+          Note: only <code>HostID</code> in the PairRecord — no certificates
+          are included in this call. Without ValidatePair, StartSession still
+          succeeds but <code>TrustedHostAttached</code> stays <code>False</code>
+          and AFC writes get rejected.
+        </li>
+        <li>
+          <strong>StartSession</strong> — returns
+          <code>EnableSessionSSL: true</code> for iOS 1.1.2 and a
+          <code>SessionID</code>.
+        </li>
+        <li>
+          Wrap socket with SSL 3.0 (<code>nassl_wrap</code>).
+        </li>
+        <li>
+          <code>{"Request": "StartService", "Service": "com.apple.afc"}</code>
+          → get back a port number. Open a fresh tunnel to that port; that
+          socket is AFC.
+        </li>
+      </ol>
+
+      <div class="callout warn">
+        <strong>Where does <code>HostID</code> come from?</strong>
+        Windows stores a pair record at
+        <code>C:\ProgramData\Apple\Lockdown\&lt;UDID&gt;.plist</code>. It's
+        created by iTunes on first plug-in. robly reads it lazily; if it's
+        missing, you get read-only access (list devices, browse music) but no
+        AFC writes.
+      </div>
+    </section>
+
+    <!-- ─── AFC PROTOCOL DEEP DIVE ─── -->
+    <section id="afc-protocol">
+      <h2>The AFC protocol <a href="#afc-protocol" class="anchor">#</a></h2>
+
+      <p>Every AFC message is a 40-byte header + payload:</p>
+
+<pre><code class="language-plaintext">┌────────────┬─────────┬─────────┬─────────┬──────────┐
+│ magic      │ total   │ hdr_sz  │ pkt_no  │ op       │
+│ "CFA6LPAA" │ u64 LE  │ u64 LE  │ u64 LE  │ u64 LE   │
+├────────────┴─────────┴─────────┴─────────┴──────────┤
+│  head bytes (until hdr_sz)   +   body bytes         │
+└─────────────────────────────────────────────────────┘</code></pre>
+
+      <p>Opcodes we use:</p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>op</th>
+            <th>name</th>
+            <th>notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>0x01</td><td>STATUS</td><td>response with error code</td></tr>
+          <tr><td>0x02</td><td>DATA</td><td>response with data</td></tr>
+          <tr><td>0x03</td><td>READ_DIR</td><td>path in body</td></tr>
+          <tr><td>0x08</td><td>REMOVE_PATH</td><td>path in body</td></tr>
+          <tr><td>0x09</td><td>MAKE_DIR</td><td>path in body</td></tr>
+          <tr><td>0x0A</td><td>GET_FILE_INFO</td><td>path in body</td></tr>
+          <tr><td>0x0D</td><td>FILE_OPEN</td><td><strong>mode + path both in head</strong></td></tr>
+          <tr><td>0x0F</td><td>FILE_READ</td><td>handle in head, size in head</td></tr>
+          <tr><td>0x10</td><td>FILE_WRITE</td><td>handle in head, data in body</td></tr>
+          <tr><td>0x14</td><td>FILE_CLOSE</td><td>handle in head</td></tr>
+          <tr><td>0x18</td><td>RENAME_PATH</td><td>src, dst in body</td></tr>
+          <tr><td>0x1B</td><td>FILE_LOCK</td><td>handle in head, flock flags</td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout danger">
+        <strong>The FILE_OPEN pitfall.</strong>
+        On iOS 1.1.2 the mode word AND the path must both be inside the
+        <code>head</code> portion of the AFC frame. If you use the "natural"
+        layout with <code>head = mode</code> and <code>body = path</code>,
+        every open returns <code>status = 8</code> (OBJECT_NOT_FOUND), even
+        for files that clearly exist. Other opcodes (READ_DIR, MAKE_DIR,
+        GET_FILE_INFO) accept path in body just fine — only FILE_OPEN is
+        picky. This gotcha alone cost about 2 hours of debugging.
+      </div>
+
+<pre><code class="language-python"># The fix: put both mode and path in the head portion.
+head = struct.pack("&lt;Q", mode) + path.encode("utf-8") + b"\x00"
+op, body = self._call(OP_FILE_OPEN, head, b"")</code></pre>
+    </section>
+
+    <!-- ─── ITUNESDB FORMAT ─── -->
+    <section id="itunesdb-format">
+      <h2>The iTunesDB binary format <a href="#itunesdb-format" class="anchor">#</a></h2>
+
+      <p>iTunesDB is a nested tree of chunks. Every chunk starts with a
+        4-character magic string:</p>
+
+      <div class="diagram">mhbd  (database root, 244-byte header)
+├── mhsd (type=1) → mhlt → mhit* → mhod* (titles, paths, artist, album)
+├── mhsd (type=2) → mhlp → mhyp* (classic playlists)
+├── mhsd (type=3) → mhlp → mhyp* (playlists with sort info)
+├── mhsd (type=4) → mhla → mhia*  (artist list)
+└── mhsd (type=5) → mhlp → mhyp*  (podcast / audiobook lists)</div>
+
+      <p>Every chunk header layout:</p>
+
+<pre><code class="language-plaintext">┌───────┬──────────┬──────────┬─────────────────────────┐
+│ magic │ hdr_size │ total_sz │ chunk-specific fields   │
+│ 4B    │ u32 LE   │ u32 LE   │ e.g. n_children, id, .. │
+└───────┴──────────┴──────────┴─────────────────────────┘
+                                      ▼
+                              ┌────────────────┐
+                              │  child chunks  │
+                              └────────────────┘</code></pre>
+
+      <p>
+        <strong>mhod</strong> chunks carry actual strings (title, artist,
+        album, location). Strings are UTF-16 little-endian with a 16-byte
+        body header (<code>pos, length, unused, unused</code>) preceding the
+        raw string bytes.
+      </p>
+
+      <p>
+        <strong>mhit</strong> is the track record — 584-byte header with all
+        the numeric metadata (id, file_size, duration, bitrate, year, sample
+        rate…) followed by 5–7 mhod children. Location is stored as
+        colon-separated: <code>:iTunes_Control:Music:F02:XYZ.mp3</code>.
+      </p>
+
+      <p>
+        <strong>mhip</strong> lives inside a playlist (<code>mhyp</code>) and
+        points to a track_id. Adding a new track means inserting a new
+        <code>mhit</code> AND new <code>mhip</code>-s in every master playlist
+        (both type=2 and type=3), then bumping all parent counts.
+      </p>
+    </section>
+
+    <!-- ─── HASH58 DEEP DIVE ─── -->
+    <section id="hash58">
+      <h2>The hash58 signature <a href="#hash58" class="anchor">#</a></h2>
+
+      <p>
+        Newer iPods refuse to display any tracks unless <code>iTunesDB</code>
+        contains a valid 20-byte signature at offset <code>0x58</code>. The
+        algorithm is a keyed HMAC-SHA1 where the key isn't the UDID directly —
+        it's <code>SHA1(fixed_constant || S-box_substituted_LCM_of_UDID[:8])</code>
+        zero-padded to 64 bytes.
+      </p>
+
+      <p><strong>Step-by-step:</strong></p>
+
+      <ol>
+        <li>Take the first 8 bytes of the iPod's UDID; call it
+          <code>firewire_id</code>.</li>
+        <li>Build a 16-byte scratch array by processing pairs of UDID bytes:
+<pre><code class="language-python">y = bytearray(16)
+for i in range(4):
+    a, b = firewire_id[2*i], firewire_id[2*i + 1]
+    cur_lcm = lcm(a, b)                # 16-bit
+    hi = (cur_lcm >> 8) & 0xff
+    lo = cur_lcm & 0xff
+    y[4*i    ] = AES_S_BOX[hi]
+    y[4*i + 1] = AES_INV_S_BOX[hi]
+    y[4*i + 2] = AES_S_BOX[lo]
+    y[4*i + 3] = AES_INV_S_BOX[lo]</code></pre>
+        </li>
+        <li>
+          Derive the 64-byte HMAC key:
+<pre><code class="language-python">FIXED = bytes.fromhex(
+    "6723FE30 4533F890 992107C1 D012B2A1 0781"
+    .replace(" ", ""))
+key_seed = hashlib.sha1(FIXED + bytes(y)).digest()   # 20 bytes
+key = key_seed + b"\x00" * 44                         # padded to 64</code></pre>
+        </li>
+        <li>
+          Zero out three fields in a copy of iTunesDB (the algorithm needs a
+          self-consistent input):
+          <ul>
+            <li><code>db_id</code> at offset <code>0x18</code> (8 bytes)</li>
+            <li><code>unk_0x32</code> at offset <code>0x32</code> (20 bytes)</li>
+            <li><code>hash58</code> at offset <code>0x58</code> (20 bytes)</li>
+          </ul>
+          Also set <code>hashing_scheme</code> at offset <code>0x30</code> to
+          <code>1</code> (little-endian u16).
+        </li>
+        <li>
+          Standard HMAC-SHA1:
+<pre><code class="language-python">inner = SHA1((key ⊕ 0x36) || cleaned_db)
+outer = SHA1((key ⊕ 0x5c) || inner)
+hash58 = outer                          # 20 bytes</code></pre>
+        </li>
+        <li>Write <code>hash58</code> to offset <code>0x58</code> in the
+          original (un-zeroed) buffer.</li>
+      </ol>
+
+      <div class="callout tip">
+        <strong>Where this came from.</strong>
+        The algorithm lives at
+        <a href="https://github.com/neuschaefer/libgpod/blob/master/src/itdb_hash58.c">libgpod/src/itdb_hash58.c</a>.
+        iTunes 11.2 hides the same computation inside
+        <code>iTunes.dll</code> at functions <code>0xfcb620</code> /
+        <code>0xfcc480</code>, which use <code>rdtsc</code>, encrypted
+        dispatch tables and computed jumps to make static analysis painful.
+        Frida hooks on <code>0x3b9900</code> confirmed the key input is UDID
+        (via a <code>"guid"</code> callback), but the actual HMAC steps
+        weren't recoverable from disassembly — libgpod's clean C
+        implementation closed the gap.
+      </div>
+    </section>
+
+    <!-- ─── SYNC FLOW ─── -->
+    <section id="sync-flow">
+      <h2>The full sync flow <a href="#sync-flow" class="anchor">#</a></h2>
+
+      <div class="compare">
+        <div class="col">
+          <h4><span class="tag touch">Touch</span> Upload one MP3</h4>
+<pre><code class="language-plaintext">1. is_alive() → reconnect if socket died
+2. Parse filename for missing metadata
+3. sync_session() acquire:
+   - start_service("notification_proxy")
+   - touch iTunesLock
+   - open iTunesControl RW
+   - post syncWillStart
+   - filler stats (mimic iTunes timing)
+   - open lock_sync RW
+   - flock(EX|NB)               ← was failing before
+   - post syncDidStart
+   - create syncing flag file
+4. AFC.write_file("/…/Music/F00/song.mp3")
+5. iTunesDB flow:
+   - AFC.read_file  → 90 KB db
+   - add_track(db, title=X, …)
+   - hash_algo = "hash58" (auto-detect)
+   - write_hash58(db, udid)
+   - AFC.write_file(db)
+6. sync_session() release:
+   - remove syncing
+   - flock(UN|NB)
+   - close handles
+   - post syncDidFinish         ← iPod reloads DB
+   - remove iTunesLock</code></pre>
+        </div>
+
+        <div class="col">
+          <h4><span class="tag classic">Classic</span> Upload one MP3</h4>
+<pre><code class="language-plaintext">1. is_alive() → checks E:\iPod_Control exists
+2. sync_session() → no-op yield
+3. os.makedirs("E:\iPod_Control\Music\F00")
+4. shutil.copyfile(src, dest)
+5. db = open("…\iTunesDB", "rb").read()
+6. db = add_track(db, …)
+7. hash_algo = "none" (iPod 4G)
+8. open("…\iTunesDB", "wb").write(db)
+9. sync_session() exit → nothing
+10. User clicks Eject
+    → FSCTL_DISMOUNT_VOLUME
+    → iPod re-reads DB when unplugged</code></pre>
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <strong>Why batch is better.</strong>
+        Every <code>sync_session()</code> on Touch opens a fresh
+        <code>notification_proxy</code>. iOS closes the socket after 5–10
+        opens with <code>WSAECONNABORTED 10053</code>. Use
+        <code>dev.upload_music_batch([…])</code> to do many uploads inside a
+        single sync session.
+      </div>
+    </section>
+
+    <!-- ─── GUI ─── -->
+    <section id="gui">
+      <h2>The GUI (app.py) <a href="#gui" class="anchor">#</a></h2>
+
+      <p>Tkinter with a ttk.Notebook. Two screens:</p>
+
+      <h3>Startup: device picker</h3>
+      <div class="diagram">┌───────────────────────────────────────────────┐
+│                                               │
+│                    robly                      │
+│           Pick a device to browse             │
+│                                               │
+│  ┌─────────────────────────────────────────┐  │
+│  │  🎧  bc6aedec6753639f            Open → │  │
+│  │      iOS device via usbmuxd  · UDID …   │  │
+│  └─────────────────────────────────────────┘  │
+│  ┌─────────────────────────────────────────┐  │
+│  │  💿  M9282                       Open → │  │
+│  │      Mass storage  ·  E:\  ·  Family …  │  │
+│  └─────────────────────────────────────────┘  │
+│                                               │
+│              Found 2 device(s)                │
+│                  ↺ Refresh                    │
+└───────────────────────────────────────────────┘</div>
+
+      <p>Polling thread rescans every 3 seconds so new plug-ins appear
+        automatically. Click a card → connect + build main screen.</p>
+
+      <h3>Main: notebook of two tabs</h3>
+      <div class="diagram">┌──────────────────────────────────────────────────────┐
+│  ← Devices  ⏏ Eject  ●  Connected: Marcus's iPod    │
+│                            ↺ 💾 ⏮ ⬇ ⬇⬇ ⬆         │
+├──────────────────────────────────────────────────────┤
+│ 🎵 iTunesDB — 42 tracks by 12 artists                │
+├──────────────────────────────────────────────────────┤
+│ [🎵 Library] [📂 Filesystem] │                      │
+│ Title  Artist  Album  Time … │  Details             │
+│  👤 Adele                     │  Title:  Emeryt      │
+│   💿 19                       │  Artist: EKT Gdynia  │
+│    🎵 Chasing Pavements       │  Album:  EKT Gdynia  │
+│    🎵 Daydreamer              │  Time:   4:12        │
+│  👤 EKT Gdynia                │  Size:   3.4 MB      │
+│   💿 EKT Gdynia               │  Path:   …           │
+│    🎵 Emeryt                  │                      │
+└──────────────────────────────────────────────────────┘</div>
+
+      <p>
+        <strong>Library</strong> tab is populated from the parsed
+        <code>iTunesDB</code>, grouped Artist → Album → Track.
+        <strong>Filesystem</strong> tab is the raw
+        <code>/iTunes_Control/Music</code> (or <code>/iPod_Control/Music</code>)
+        tree served either through AFC or the drive letter — the GUI code
+        doesn't care because both device classes expose the same
+        <code>listdir</code>/<code>stat</code>/<code>read_file</code> methods.
+      </p>
+
+      <p>
+        Long-running actions (Upload Music, Download All) open a modal
+        progress window with a Cancel button and a live per-file counter.
+        The download loop checks a <code>threading.Event</code> between files;
+        cancelling is graceful (the in-flight copy finishes, then the loop
+        breaks).
+      </p>
+    </section>
+
+    <!-- ─── CLI ─── -->
+    <section id="cli">
+      <h2>The CLI tools <a href="#cli" class="anchor">#</a></h2>
+
+      <h3>upload.py</h3>
+<pre><code class="language-shell"># Single file — metadata parsed from "Artist - Title.mp3"
+python upload.py "song.mp3"
+
+# Force metadata
+python upload.py "song.mp3" --title X --artist Y --album Z --year 2024
+
+# Whole folder recursively — one sync session for all files
+python upload.py "C:\Music\Adele - 19"
+
+# Glob
+python upload.py "C:\Music\**\*.mp3"</code></pre>
+
+      <h3>download.py</h3>
+<pre><code class="language-shell"># All tracks to a folder
+python download.py "D:\my_iPod_backup"
+
+# Custom filename template
+python download.py "D:\my_iPod_backup" --template "{artist}/{album}/{title}.mp3"
+
+# Just the database (no music)
+python download.py --db-only iTunesDB.bin
+
+# Restore a backed-up database
+python download.py --restore iTunesDB.bin</code></pre>
+    </section>
+
+    <!-- ─── SAFE EJECT ─── -->
+    <section id="safe-eject">
+      <h2>Safe eject <a href="#safe-eject" class="anchor">#</a></h2>
+
+      <p>The <strong>⏏ Eject</strong> button behaves differently per family:</p>
+
+      <div class="compare">
+        <div class="col">
+          <h4><span class="tag touch">Touch</span></h4>
+          <p>
+            iOS devices don't need "safely remove". <code>Device.eject()</code>
+            just closes the SSL socket and the AFC socket cleanly. You can
+            unplug at any time — nothing on disk is at risk of corruption.
+          </p>
+        </div>
+        <div class="col">
+          <h4><span class="tag classic">Classic</span></h4>
+          <p>
+            Mass storage devices need Windows to flush the disk cache and
+            release the volume. <code>ClassicDevice.eject()</code> does
+            <code>FSCTL_LOCK_VOLUME</code> → <code>FSCTL_DISMOUNT_VOLUME</code>
+            → <code>IOCTL_STORAGE_EJECT_MEDIA</code>, then closes the handle.
+            Same mechanism as clicking "Safely Remove Hardware" in the tray.
+          </p>
+        </div>
+      </div>
+
+      <p>The lock step retries 6 times (300 ms apart) because Windows sometimes
+        needs a moment to release a handle robly just closed itself:</p>
+
+<pre><code class="language-python">handle = CreateFileW(r"\\.\E:", GENERIC_RW,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE,
+                     None, OPEN_EXISTING, 0, None)
+
+for _ in range(6):
+    if DeviceIoControl(handle, FSCTL_LOCK_VOLUME, ...):
+        break
+    time.sleep(0.3)
+
+DeviceIoControl(handle, FSCTL_DISMOUNT_VOLUME, ...)
+DeviceIoControl(handle, IOCTL_STORAGE_EJECT_MEDIA, ...)
+CloseHandle(handle)</code></pre>
+    </section>
+
+    <!-- ─── PUBLIC API ─── -->
+    <section id="public-api">
+      <h2>Public API reference <a href="#public-api" class="anchor">#</a></h2>
+
+      <p>Both <code>Device</code> and <code>ClassicDevice</code> implement this
+        surface, so downstream code (GUI, CLI, your scripts) can treat them
+        interchangeably.</p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Method / attribute</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>device_type</code></td>
+            <td><code>"touch"</code> or <code>"classic"</code></td>
+          </tr>
+          <tr>
+            <td><code>music_root</code></td>
+            <td><code>/iTunes_Control/Music</code> or <code>/iPod_Control/Music</code></td>
+          </tr>
+          <tr>
+            <td><code>itunesdb_path</code></td>
+            <td>Full path to the DB file on the device</td>
+          </tr>
+          <tr>
+            <td><code>info()</code></td>
+            <td>Dict of device metadata (name, model, iOS/firmware version)</td>
+          </tr>
+          <tr>
+            <td><code>is_alive()</code></td>
+            <td>Cheap health check — returns bool</td>
+          </tr>
+          <tr>
+            <td><code>reconnect()</code></td>
+            <td>Rebuild the connection (Touch) or verify mount (Classic)</td>
+          </tr>
+          <tr>
+            <td><code>eject(physical_eject=True)</code></td>
+            <td>Safely disconnect — <em>call this before unplugging</em></td>
+          </tr>
+          <tr>
+            <td><code>read_itunesdb()</code></td>
+            <td>Return the raw iTunesDB bytes</td>
+          </tr>
+          <tr>
+            <td><code>backup_itunesdb(dest_path)</code></td>
+            <td>Save iTunesDB to a local file</td>
+          </tr>
+          <tr>
+            <td><code>restore_itunesdb(src_path)</code></td>
+            <td>Push a saved iTunesDB back to the device</td>
+          </tr>
+          <tr>
+            <td><code>download_music(dest_dir, name_template=…, skip_existing=…, progress=…, cancel_event=…)</code></td>
+            <td>Copy every track referenced by iTunesDB to <code>dest_dir</code></td>
+          </tr>
+          <tr>
+            <td><code>upload_music(mp3_path, title=…, artist=…, album=…, year=…, folder=…, hash_algo=…)</code></td>
+            <td>Add one track (opens its own sync session)</td>
+          </tr>
+          <tr>
+            <td><code>upload_music_batch(items, hash_algo=…, progress=…)</code></td>
+            <td>Add many tracks in one sync session — <em>use this for &gt;1 file</em></td>
+          </tr>
+          <tr>
+            <td><code>sync_session()</code></td>
+            <td>Context manager — acquires the iTunes-style locks (no-op for Classic)</td>
+          </tr>
+          <tr>
+            <td><code>close()</code></td>
+            <td>Tear down sockets (Touch only — Classic close is a no-op)</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>Package-level helpers</h3>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Function</th>
+            <th>Returns</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>find_all_devices()</code></td>
+            <td>List of descriptor dicts, one per detected iPod (any type)</td>
+          </tr>
+          <tr>
+            <td><code>connect(descriptor)</code></td>
+            <td>Factory — picks the right Device class</td>
+          </tr>
+          <tr>
+            <td><code>find_devices()</code></td>
+            <td>usbmuxd devices only (Touch/iPhone)</td>
+          </tr>
+          <tr>
+            <td><code>find_classic_ipods()</code></td>
+            <td>Mass-storage iPods only (drive-letter scan)</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ─── SCRIPTS DIR ─── -->
+    <section id="scripts-dir">
+      <h2>The <code>scripts/</code> directory <a href="#scripts-dir" class="anchor">#</a></h2>
+
+      <p>Everything used during development but not needed at runtime. Kept
+        as a paper trail of how each finding was made.</p>
+
+      <div class="card-grid">
+        <div class="card">
+          <h4>scripts/re/ <span class="badge">92 files</span></h4>
+          <p>Reverse-engineering: parsers for API Monitor traces, Frida hook
+             stubs, iTunes.dll disassemblers, lockdownd dumpers, exhaustive
+             probes for trust state.</p>
+        </div>
+        <div class="card">
+          <h4>scripts/tests/ <span class="badge">23 files</span></h4>
+          <p>Manual smoke tests from development (<code>test_upload*.py</code>,
+             <code>test_trust*.py</code>, <code>test_afc_write.py</code>). Not
+             pytest — just standalone scripts.</p>
+        </div>
+        <div class="card">
+          <h4>scripts/sync_experiments/</h4>
+          <p>Historical iterations of the sync flow before it was folded into
+             <code>Device.sync_session()</code>.</p>
+        </div>
+        <div class="card">
+          <h4>scripts/frida_xp/</h4>
+          <p>Frida scripts (Python 2.7 for old Frida 10.7.7) run in a
+             VirtualBox XP against iTunes 11.2 — how the sync protocol and
+             hash algorithm were mapped out.</p>
+        </div>
+        <div class="card">
+          <h4>scripts/apimon/</h4>
+          <p>API Monitor traces of iTunesMobileDevice.dll during AFC
+             operations — how we discovered the head/body FILE_OPEN gotcha.</p>
+        </div>
+        <div class="card">
+          <h4>scripts/pcaps/ + pcap_decoded/</h4>
+          <p>USBPcap captures of the raw USB endpoint traffic between iTunes
+             and iPod. The decoded frames helped map lockdown's
+             plist-over-SSL to concrete requests.</p>
+        </div>
+        <div class="card">
+          <h4>scripts/backup_dump/</h4>
+          <p>Snapshots of iTunesDB in various states (empty, post-iTunes-sync,
+             post-robly-sync) used to verify byte-level correctness of our
+             writer.</p>
+        </div>
+        <div class="card">
+          <h4>scripts/firmware/</h4>
+          <p>Partially extracted iPod 1.1.2 firmware — historically used when
+             trying to recover the AES key for lockdownd SSL. Not needed by
+             the current build.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ─── CREDITS ─── -->
+    <section id="credits">
+      <h2>Credits &amp; history <a href="#credits" class="anchor">#</a></h2>
+      <p>
+        The <code>hash58</code> algorithm is a Python port of
+        <a href="https://github.com/neuschaefer/libgpod/blob/master/src/itdb_hash58.c">libgpod's
+        itdb_hash58.c</a> by Christophe Fergeau (based on the original PoC by
+        <em>wtbw</em>). libgpod is BSD-3-Clause. The
+        <code>hash72</code> and <code>hashAB</code> schemes for newer iPods are
+        documented in libgpod's sibling files and could be added the same way.
+      </p>
+      <p>
+        The AFC and lockdown protocols are reconstructed by combining:
+        Frida hooks on Windows iTunes 11.2, USBPcap capture of the wire
+        format, API Monitor traces of <code>iTunesMobileDevice.dll</code>,
+        and open documentation on the pymobiledevice3 project.
+      </p>
+      <p>
+        No Apple binaries or copyrighted material ship with robly. Everything
+        is either a re-implementation from public information or reads
+        artifacts you already own (iTunes install → pair record, your iPod →
+        UDID).
+      </p>
+    </section>
+
+  </main>
+</div>
+
+<script>
+  // Activate highlight.js on all <code> blocks with a language- class
+  if (window.hljs) {
+    document.querySelectorAll('pre code').forEach((el) => {
+      hljs.highlightElement(el);
+    });
+  }
+
+  // Highlight the sidebar link matching the section currently in view
+  const sections = document.querySelectorAll('section[id]');
+  const sidebarLinks = document.querySelectorAll('.sidebar a[href^="#"]');
+  function onScroll() {
+    let current = '';
+    const scrollY = window.scrollY + 100;
+    sections.forEach((s) => {
+      if (scrollY >= s.offsetTop) current = s.id;
+    });
+    sidebarLinks.forEach((a) => {
+      a.classList.toggle('active', a.getAttribute('href') === '#' + current);
+    });
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+</script>
+
+</body>
+</html>

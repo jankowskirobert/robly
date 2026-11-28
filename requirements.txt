@@ -1,0 +1,18 @@
+# robly runtime dependencies.
+# Both are pure-python-friendly wheels that bundle their native components,
+# so `pip install -r requirements.txt` should just work on a fresh Windows.
+
+# SSL 3.0 socket — needed for lockdownd handshake with iOS 1.x devices.
+# nassl bundles a legacy OpenSSL 1.0.2 binary with SSLv3 still compiled in.
+nassl>=5.0
+
+# libusb 1.0 Python bindings + bundled DLL.
+# Used by the direct-USB transport (robly.usb_transport), the path that
+# lets robly talk to iOS devices without going through Apple's AMDS.
+libusb1>=3.0
+libusb-package>=1.0.26
+
+# RSA + X.509 for host-side pairing without iTunes. Pinned <42 to keep
+# 32-bit Python wheels available; the SHA1 restriction in newer versions
+# doesn't affect us because we sign with SHA256 (device accepts both).
+cryptography>=3.4,<42

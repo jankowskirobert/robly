@@ -1,17 +1,52 @@
 """
-Pure-Python usbmuxd client for Windows.
+Pure-Python usbmuxd client — cross-platform.
 
-AMDS listens on TCP 127.0.0.1:27015 and speaks the usbmuxd protocol.  We
-bypass Apple's MobileDevice.dll entirely — just send framed plist messages
-over the socket.
+Everyone speaks the exact same framed-plist usbmuxd protocol; only the local
+endpoint differs:
+
+  · Windows  — Apple Mobile Device Service (AMDS) listens on TCP 127.0.0.1:27015.
+  · Linux    — the `usbmuxd` daemon (from libimobiledevice) listens on the Unix
+               socket /var/run/usbmuxd.
+  · macOS    — Apple's built-in usbmuxd listens on /var/run/usbmuxd too.
+
+`USBMUXD_SOCKET_ADDRESS` (libimobiledevice convention: "UNIX:/path" or
+"HOST:PORT") overrides the default when set. We bypass any vendor library and
+just send framed plist messages over whichever socket applies.
 """
+from __future__ import annotations
+import os
 import socket
 import struct
 import plistlib
 import threading
 
+# Windows AMDS endpoint.
 USBMUXD_HOST = "127.0.0.1"
 USBMUXD_PORT = 27015
+# Default Unix-domain endpoint used by usbmuxd on Linux/macOS.
+USBMUXD_UNIX_PATH = "/var/run/usbmuxd"
+
+
+def usbmuxd_address() -> tuple[str, object]:
+    """Resolve the local usbmuxd endpoint.
+
+    Returns ('unix', path) or ('tcp', (host, port)). Honors the
+    `USBMUXD_SOCKET_ADDRESS` environment variable first, then falls back to the
+    platform default (TCP on Windows, Unix socket elsewhere).
+    """
+    env = os.environ.get("USBMUXD_SOCKET_ADDRESS")
+    if env:
+        if env.startswith("UNIX:"):
+            return ("unix", env[len("UNIX:"):])
+        host, sep, port = env.rpartition(":")
+        if sep and port.isdigit():
+            return ("tcp", (host, int(port)))
+        # Bare path given.
+        return ("unix", env)
+    if os.name == "nt":
+        return ("tcp", (USBMUXD_HOST, USBMUXD_PORT))
+    return ("unix", USBMUXD_UNIX_PATH)
+
 
 # header: <length(4) version(4) message_type(4) tag(4)>  all little-endian
 _HDR = struct.Struct("<IIII")
@@ -27,8 +62,20 @@ class MuxConnection:
     transitions to a raw tunneled stream to the device — caller takes it."""
 
     def __init__(self):
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.connect((USBMUXD_HOST, USBMUXD_PORT))
+        kind, addr = usbmuxd_address()
+        if kind == "unix":
+            if not hasattr(socket, "AF_UNIX"):
+                raise MuxError("this platform has no AF_UNIX socket support")
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        else:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            self.sock.connect(addr)
+        except (FileNotFoundError, ConnectionRefusedError, OSError) as e:
+            hint = ("is the `usbmuxd` daemon running? (install libimobiledevice "
+                    "/ usbmuxd)" if kind == "unix"
+                    else "is Apple Mobile Device Service running? (install iTunes)")
+            raise MuxError(f"cannot reach usbmuxd at {addr!r}: {e} — {hint}")
         self._tag = 0
         self._lock = threading.Lock()
 

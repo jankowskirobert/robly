@@ -45,3 +45,15 @@ frida_*.txt
 # Claude Code local state
 .claude/settings.local.json
 .claude/statsig/
+
+# ─── Local LLM / Ollama ──────────────────────────────────────────────────
+# Osobista ściąga do lokalnej Ollamy
+OLLAMA_CHEATSHEET.md
+# Wygenerowany indeks embeddingów copilota (duży, lokalny, odtwarzalny: `copilot index`)
+.copilot/index.json
+
+# ─── Driver install helpers ─────────────────────────────────────────────
+# Bundled Zadig is committed on purpose so end users don't have to
+# download it separately. But keep temp extraction artifacts out of git:
+drivers/*.zip
+drivers/libusbK-*/
