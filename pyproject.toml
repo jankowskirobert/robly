@@ -1,0 +1,23 @@
+[project]
+name = "robly"
+version = "0.0.1"
+description = "Pure-Python iPod browser and iTunes replacement (iPod Touch 1G / iOS 1.x + iPod Classic)"
+readme = "README.md"
+requires-python = ">=3.9,<3.12"
+dependencies = [
+    # Legacy OpenSSL 1.0.2 with SSLv3 — needed for the iOS 1.x lockdownd handshake.
+    # Pure-stdlib otherwise. Not used by the Classic / mass-storage path.
+    #
+    # Pinned to 5.1.0: the code uses `nassl.legacy_ssl_client.LegacySslClient`
+    # (the old API). nassl 7.x removed that module and only ships wheels for
+    # Python 3.12+; 5.1.0 is the newest release that still has the legacy API,
+    # and its wheels top out at CPython 3.11 — hence the python pin below.
+    "nassl==5.1.0",
+]
+
+[tool.uv]
+# app.py is a top-level script, not an installable package — just manage the env.
+package = false
+# Use uv's own standalone CPython. Unlike a typical Linux system python, it
+# bundles tkinter, so the GUI runs without installing python3-tk via the OS.
+python-preference = "only-managed"

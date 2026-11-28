@@ -23,7 +23,8 @@ except Exception:
 
 from robly import (find_devices, Device, ClassicDevice, find_all_devices,
                    connect as robly_connect, AFCError, iTunesDB, Track,
-                   resolve_metadata, has_missing_metadata)
+                   resolve_metadata, has_missing_metadata,
+                   find_unmounted_ipods, mount_ipod_device)
 
 
 # ── Theme ────────────────────────────────────────────────────────────────────
@@ -173,6 +174,24 @@ class RoblyApp(tk.Tk):
             self._picker_status.config(text=f"Scan error: {e}")
 
         if not devices:
+            # An iPod may be plugged in but not mounted (e.g. the desktop
+            # auto-mounter tripped over a corrupt FAT label). find_all_devices
+            # already tried to auto-mount it; if one is STILL unmounted here,
+            # surface it so the user isn't left staring at "nothing found".
+            stuck = []
+            try:
+                stuck = find_unmounted_ipods()
+            except Exception:
+                pass
+            if stuck:
+                lines = ["  iPod detected but it isn't mounted — couldn't mount it automatically.\n"]
+                for c in stuck:
+                    lines.append(f"    {c.get('model','iPod')} on {c['part']} ({c.get('fstype','?')})")
+                lines.append("\n  Try: udisksctl mount -b " + stuck[0]["part"])
+                lines.append("  (install the 'udisks2' package if that command is missing),")
+                lines.append("  then press ↺ Refresh. Or mount it from your file manager.")
+                self._picker_status.config(text="\n".join(lines))
+                return
             storage_hint = ("mounts as a drive letter (E:, F:, …)"
                             if os.name == "nt" else
                             "mounts as a volume (/run/media, /media, …)")
@@ -341,11 +360,6 @@ class RoblyApp(tk.Tk):
                   bg=TOP_BG, fg=GREEN, relief=tk.FLAT, font=("Consolas", 9, "bold"),
                   padx=8, pady=2, cursor="hand2",
                   activebackground=ROW_HI, activeforeground=FG).pack(side=tk.LEFT)
-        self.dot = tk.Label(top, text="●", fg=RED, bg=TOP_BG, font=("Consolas", 14))
-        self.dot.pack(side=tk.LEFT, padx=(8, 4))
-        self.status = tk.Label(top, text="Waiting for device…",
-                               fg=FG, bg=TOP_BG, font=("Consolas", 10))
-        self.status.pack(side=tk.LEFT)
 
         btn_kwargs = {"bg": ROW_HI, "fg": FG, "relief": tk.FLAT,
                       "font": ("Consolas", 9), "padx": 10, "pady": 4,
@@ -358,6 +372,15 @@ class RoblyApp(tk.Tk):
         tk.Button(top, text="⏮ Restore DB",    command=self._restore_db,   **btn_kwargs).pack(side=tk.RIGHT)
         tk.Button(top, text="💾 Backup DB",    command=self._backup_db,    **btn_kwargs).pack(side=tk.RIGHT, padx=6)
         tk.Button(top, text="↺ Refresh",       command=self._refresh,      **btn_kwargs).pack(side=tk.RIGHT)
+
+        # Status row — its own line below the buttons, so transfer status no
+        # longer sits squeezed between the toolbar buttons.
+        statusbar = tk.Frame(self._main_frame, bg=TOP_BG, pady=4); statusbar.pack(fill=tk.X)
+        self.dot = tk.Label(statusbar, text="●", fg=RED, bg=TOP_BG, font=("Consolas", 14))
+        self.dot.pack(side=tk.LEFT, padx=(12, 4))
+        self.status = tk.Label(statusbar, text="Waiting for device…",
+                               fg=FG, bg=TOP_BG, font=("Consolas", 10))
+        self.status.pack(side=tk.LEFT)
 
         # Context bar (shows what the active tab is looking at)
         pb = tk.Frame(self._main_frame, bg=PANEL, pady=4); pb.pack(fill=tk.X)

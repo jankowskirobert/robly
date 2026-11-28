@@ -45,7 +45,7 @@ except Exception:  # pragma: no cover - non-Windows without wintypes
     wintypes = None
 
 from .itunesdb import iTunesDB
-from .itunesdb_writer import (add_track,
+from .itunesdb_writer import (add_track, can_add_track,
                               delete_track as _itdb_delete_track,
                               edit_track_metadata)
 from .itunesdb_hash import write_hash58, algo_for_product_type
@@ -57,7 +57,7 @@ IPOD_CONTROL = "iPod_Control"
 
 # ─── Detection ──────────────────────────────────────────────────────────────
 
-def find_classic_ipods() -> list[dict]:
+def find_classic_ipods(auto_mount: bool = True) -> list[dict]:
     """Scan all mounted volumes for iPods (Classic, Nano, Video, 4G/5G).
 
     Cross-platform: on Windows this walks drive letters (E:\\, F:\\ …); on
@@ -65,9 +65,25 @@ def find_classic_ipods() -> list[dict]:
     ``/media/<user>/IPOD``, ``/Volumes/IPOD`` …). A volume counts as an iPod
     when it has an ``iPod_Control`` directory at its root.
 
+    When ``auto_mount`` is true (the default) and we are on Linux, any iPod
+    that is plugged in but not mounted — e.g. because the desktop auto-mounter
+    tripped over an odd/corrupt FAT volume label — is mounted first via
+    ``udisksctl`` so it shows up like any other volume. Mounting is
+    best-effort: failures are swallowed here (see :func:`find_unmounted_ipods`
+    if you need to report them to the user).
+
     Returns descriptor dicts with keys: type, mount, name, model, family,
     serial, sysinfo (dict).
     """
+    if auto_mount and os.name != "nt":
+        try:
+            for cand in find_unmounted_ipods():
+                try:
+                    mount_ipod_device(cand["part"])
+                except Exception:
+                    pass
+        except Exception:
+            pass
     roots = _windows_drive_roots() if os.name == "nt" else _unix_mount_roots()
     found = []
     seen = set()
@@ -153,6 +169,156 @@ def _unix_mount_roots() -> list[str]:
             pass
 
     return [c for c in candidates if os.path.isdir(c)]
+
+
+# ─── Unmounted-iPod detection + on-demand mounting (Linux) ───────────────────
+#
+# robly normally finds an iPod by scanning *mounted* volumes for iPod_Control.
+# That misses an iPod the desktop never mounted — which happens e.g. when the
+# FAT volume label has non-UTF-8 bytes and the auto-mounter bails. These
+# helpers find the Apple mass-storage disk directly (USB vendor 05ac) and mount
+# its data partition with udisksctl, so no root and no manual `mount` is needed.
+
+_APPLE_VENDOR_ID = "05ac"
+_IPOD_FS_TYPES = ("vfat", "hfsplus", "hfs", "exfat")
+
+
+def _udev_props(dev_path: str) -> dict:
+    """Properties udev knows about a block device (``KEY=VALUE`` lines).
+
+    Returns {} if udevadm is missing or errors — callers fall back to sysfs.
+    """
+    try:
+        res = subprocess.run(
+            ["udevadm", "info", "--query=property", "--name", dev_path],
+            capture_output=True, text=True, timeout=5)
+    except Exception:
+        return {}
+    props = {}
+    for line in (res.stdout or "").splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            props[k.strip()] = v.strip()
+    return props
+
+
+def _mounted_device_paths() -> set[str]:
+    """Device nodes that currently appear as a mount source in /proc/mounts."""
+    paths: set[str] = set()
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                src = line.split(" ", 1)[0]
+                if src.startswith("/dev/"):
+                    paths.add(src)
+                    paths.add(os.path.realpath(src))
+    except OSError:
+        pass
+    return paths
+
+
+def _disk_is_apple(disk: str, props: dict) -> bool:
+    """Is this whole-disk block device an Apple iPod? Prefer udev, fall back
+    to the SCSI model string in sysfs (``.../device/model`` == 'iPod')."""
+    vendor = props.get("ID_VENDOR_ID", "").lower()
+    model = (props.get("ID_MODEL", "") or props.get("ID_USB_MODEL", "")).lower()
+    if vendor == _APPLE_VENDOR_ID or "ipod" in model:
+        return True
+    try:
+        with open(f"/sys/block/{disk}/device/model", "r",
+                  encoding="latin-1", errors="ignore") as f:
+            if "ipod" in f.read().strip().lower():
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def find_unmounted_ipods() -> list[dict]:
+    """Linux: iPods plugged in as USB mass storage but not currently mounted.
+
+    Desktop auto-mounters sometimes skip a volume (e.g. a corrupt/non-UTF-8
+    FAT label), leaving the iPod invisible to the mount-table scan that
+    :func:`find_classic_ipods` relies on. This finds the Apple (USB vendor
+    05ac) disks directly via sysfs/udev and reports their unmounted data
+    partitions so they can be mounted on demand.
+
+    Returns dicts with keys: disk (``/dev/sda``), part (``/dev/sda2``),
+    fstype, model, serial. Empty list on Windows/macOS (their auto-mounters
+    handle this, and the sysfs layout differs).
+    """
+    if os.name == "nt" or sys.platform == "darwin":
+        return []
+    out: list[dict] = []
+    sys_block = "/sys/block"
+    try:
+        disks = sorted(os.listdir(sys_block))
+    except OSError:
+        return out
+    mounted = _mounted_device_paths()
+    for disk in disks:
+        # Skip obvious non-removable/virtual devices early.
+        if disk.startswith(("loop", "ram", "dm-", "zram", "md", "sr")):
+            continue
+        devpath = f"/dev/{disk}"
+        props = _udev_props(devpath)
+        if not _disk_is_apple(disk, props):
+            continue
+        # Partitions are sysfs subdirs whose name starts with the disk name;
+        # a disk with a bare filesystem (no partition table) has none, so we
+        # fall back to treating the whole disk as the candidate.
+        try:
+            entries = os.listdir(os.path.join(sys_block, disk))
+        except OSError:
+            entries = []
+        parts = [e for e in entries if e.startswith(disk)] or [disk]
+        for part in parts:
+            partpath = f"/dev/{part}"
+            pprops = _udev_props(partpath)
+            fstype = pprops.get("ID_FS_TYPE", "").lower()
+            if fstype not in _IPOD_FS_TYPES:
+                continue  # firmware partition / no filesystem → skip
+            if partpath in mounted or os.path.realpath(partpath) in mounted:
+                continue  # already mounted somewhere
+            out.append({
+                "disk":   devpath,
+                "part":   partpath,
+                "fstype": fstype,
+                "model":  props.get("ID_MODEL", "iPod") or "iPod",
+                "serial": props.get("ID_SERIAL_SHORT", ""),
+            })
+    return out
+
+
+def mount_ipod_device(part_path: str) -> str:
+    """Mount a block device via ``udisksctl`` (no root) and return its
+    mountpoint. Raises RuntimeError with a human-readable message on failure.
+    """
+    try:
+        res = subprocess.run(["udisksctl", "mount", "-b", part_path],
+                             capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        raise RuntimeError(
+            "udisksctl not found — install the 'udisks2' package to let robly "
+            "mount iPods automatically, or mount the iPod manually.")
+    except Exception as e:
+        raise RuntimeError(f"could not run udisksctl: {e}")
+    text = ((res.stdout or "") + (res.stderr or "")).strip()
+
+    def _clean(path: str) -> str:
+        # udisksctl prints the "already mounted" path wrapped as `…' — strip
+        # any surrounding backtick/quote/period/space.
+        return path.strip().strip("`'\".")
+
+    # Success: "Mounted /dev/sda2 at /run/media/<user>/<label>."
+    m = re.search(r"\bat (.+?)\s*$", text, re.MULTILINE)
+    if res.returncode == 0 and m:
+        return _clean(m.group(1))
+    # Already mounted (treat as success): ".. already mounted at <path>"
+    m2 = re.search(r"already mounted at (.+?)\s*$", text, re.MULTILINE)
+    if m2:
+        return _clean(m2.group(1))
+    raise RuntimeError(text or f"udisksctl exited with code {res.returncode}")
 
 
 def _read_sysinfo(control_dir: str) -> dict:
@@ -406,6 +572,15 @@ class ClassicDevice:
         # Read DB once, modify in memory, write once
         db = self.read_itunesdb()
 
+        # Fail fast BEFORE copying any audio onto the device: if the writer
+        # can't register tracks in this iTunesDB (empty library / unsupported
+        # mhit format), abort now so we don't litter the iPod with files that
+        # can never show up. (pre_delete 'replace' can still proceed below for
+        # formats we support, because the check passes there.)
+        ok, reason = can_add_track(db)
+        if not ok:
+            raise RuntimeError(reason)
+
         # Pre-delete any 'replace' targets. Remove the physical file first
         # (path exists only while the mhit is still present), then strip DB.
         if pre_delete_ids:
@@ -428,6 +603,7 @@ class ClassicDevice:
         results = []
         for i, it in enumerate(normalized, 1):
             mp3_path = it["path"]
+            dest_fs = None   # track what we copied so we can roll it back
             if progress:
                 progress(i, len(normalized), os.path.basename(mp3_path))
             try:
@@ -450,9 +626,19 @@ class ClassicDevice:
                 sample_rate = meta["sample_rate"]
                 duration_ms = meta["duration_ms"]
 
-                folder = it.get("folder", "F00")
-                on_device_name = it.get("on_device_name") or _sanitize_filename(
-                    os.path.basename(mp3_path))
+                # The iPod resolves the audio file from the iTunesDB path with
+                # its FAT driver, which only reliably reads 8.3 short names, so
+                # we store music under short iTunes-style names (SGVX.mp3) spread
+                # across F00..F49 — a long VFAT name makes the track bounce on
+                # Play. An explicit folder/on_device_name override is honoured
+                # (e.g. for re-uploads); otherwise we generate an 8.3-safe one.
+                music_dir = self._path("Music")
+                ext = os.path.splitext(mp3_path)[1] or ".mp3"
+                if it.get("on_device_name"):
+                    folder = it.get("folder", "F00")
+                    on_device_name = it["on_device_name"]
+                else:
+                    folder, on_device_name = _ipod_device_name(music_dir, ext)
 
                 dest_fs = self._path("Music", folder, on_device_name)
                 os.makedirs(os.path.dirname(dest_fs), exist_ok=True)
@@ -473,6 +659,13 @@ class ClassicDevice:
                     "on_device": dest_fs,
                 })
             except Exception as e:
+                # Roll back the just-copied audio file: an unregistered file is
+                # an orphan the iPod can't see but that still eats space.
+                if dest_fs and os.path.exists(dest_fs):
+                    try:
+                        os.remove(dest_fs)
+                    except OSError:
+                        pass
                 results.append({"ok": False, "path": mp3_path, "error": str(e)})
 
         # Sign + write DB
@@ -568,6 +761,38 @@ def _sanitize_filename(name: str) -> str:
     import re
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_")
     return safe or "track.mp3"
+
+
+def _ipod_device_name(music_dir: str, ext: str) -> tuple[str, str]:
+    """Pick an iTunes-style on-device location for a new track.
+
+    Older iPods (iPod 4G and other mass-storage models) resolve the audio file
+    from the path stored in the iTunesDB using their built-in FAT driver, which
+    only reliably reads **8.3 short names** — a long VFAT name such as
+    ``Dave_Brubeck_Quartet_-_A_Fine_Romance.mp3`` is written fine by Linux but
+    the iPod can't open it, so the track shows in the menu yet bounces straight
+    back on Play. iTunes and libgpod always store music under short, 8.3-safe
+    names (e.g. ``SGVX.mp3``) spread across the ``F00``..``F49`` folders (which
+    also keeps any single FAT directory small). We do the same.
+
+    Returns ``(folder, filename)``; ``filename`` is a true 8.3 name (4 uppercase
+    letters + the original extension) that doesn't collide with anything already
+    in the chosen folder on this device. The human-readable title lives in the
+    iTunesDB title field, so the cryptic filename is never shown to the user.
+    """
+    import random
+    ext = (ext or ".mp3").lower()
+    if not ext.startswith("."):
+        ext = "." + ext
+    # Keep the stem 8.3-compliant: 4 chars keeps base+ext within 8.3 so VFAT
+    # stores it as a plain short entry with no long-name record.
+    for _ in range(10000):
+        folder = f"F{random.randint(0, 49):02d}"
+        stem = "".join(random.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(4))
+        name = stem + ext
+        if not os.path.exists(os.path.join(music_dir, folder, name)):
+            return folder, name
+    raise RuntimeError("could not find a free on-device filename")
 
 def _sanitize_local(name: str) -> str:
     import re

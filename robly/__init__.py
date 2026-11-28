@@ -8,7 +8,8 @@ Use `find_all_devices()` to enumerate BOTH and `connect(descriptor)` to open one
 """
 from __future__ import annotations
 from .device import Device, find_devices
-from .classic import ClassicDevice, find_classic_ipods
+from .classic import (ClassicDevice, find_classic_ipods,
+                       find_unmounted_ipods, mount_ipod_device)
 from .afc import AFCError
 from .itunesdb import iTunesDB, Track
 from .mp3_metadata import (
@@ -106,6 +107,7 @@ def connect(descriptor: dict):
 
 __all__ = [
     "Device", "ClassicDevice", "find_devices", "find_classic_ipods",
+    "find_unmounted_ipods", "mount_ipod_device",
     "find_all_devices", "connect", "AFCError", "iTunesDB", "Track",
     "read_metadata", "resolve_metadata", "has_missing_metadata", "write_id3v2",
 ]

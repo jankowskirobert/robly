@@ -22,6 +22,8 @@ Supports two device families through one GUI:
 
 ## Why it exists
 
+robly exists to keep old devices alive — it's a right-to-repair project. The goal is to stop still-working hardware from becoming e-waste just because the manufacturer pulled support, and to preserve the owner's access to a device they legally own.
+
 iTunes 7.x from 2007 was the only software that could ever fully talk to an iPod Touch 1G / iOS 1.x. Modern iTunes (12.7+) on Windows 11 still *pairs* with them but refuses to browse or write content. Third-party tools (iFunbox, iMazing, iExplorer) all dropped iOS 1.x years ago. iPod Classic tooling has aged similarly — most projects rely on `libgpod` (unmaintained since 2015).
 
 robly is a from-scratch pure-Python implementation of:
